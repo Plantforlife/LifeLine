@@ -1,0 +1,170 @@
+/*
+ * 颜色、字体、动效。
+ * 方向：夜里的书桌，台灯照着一根细线，卡片挂在线的上下。
+ * 表面全是石墨灰（不带色相），只有一个点缀色 --accent：台灯的琥珀色（暂定，以后在这里改）。
+ * 深色是主要模式；浅色保持同样的结构。
+ */
+
+:root {
+  /* 西文、数字用系统界面字体（Windows 上是 Segoe UI），中文落到苹方 / 鸿蒙 / MiSans / 雅黑；改了要同步 layout/measure.ts */
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  /* 键帽、时刻里夹着的中文（空格、双击……）用和界面一样的黑体，不然会落到宋体 */
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Consolas, "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei UI", "Microsoft YaHei", monospace;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --danger: #e5484d;
+}
+
+/* ── 深色（默认） ───────────────────────── */
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --accent: #e8a64a;
+  --on-accent: #1d1508;
+  --accent-ring: rgba(232, 166, 74, 0.55);
+  --accent-soft: rgba(232, 166, 74, 0.14);
+  --accent-frame: rgba(232, 166, 74, 0.32);
+  --accent-wash: rgba(232, 166, 74, 0.025);
+
+  /* 七彩色（节点颜色）：比系统色稍微收一点饱和度，压在深色卡片上不刺眼 */
+  --c-red: #ef5b5f;
+  --c-orange: #f09a45;
+  --c-yellow: #e3c04f;
+  --c-green: #4cc38a;
+  --c-cyan: #47b6d6;
+  --c-blue: #5b8def;
+  --c-purple: #a67ef0;
+
+  --deep: #0f0f10;
+  --page: #141415;
+  --card: #19191b;
+  --card-top: #1f1f22;
+  --raised: #232325;
+  --raised-2: #2c2c2f;
+  --done: #161617;
+
+  --text: #ededed;
+  --text-2: #a1a1a6;
+  --text-3: #85858b;
+
+  --hairline: rgba(237, 237, 237, 0.08);
+  --hairline-2: rgba(237, 237, 237, 0.14);
+  --highlight: rgba(255, 255, 255, 0.06);
+  --hover-veil: rgba(255, 255, 255, 0.035);
+
+  --trunk: #2f2f33;
+  --link: #3a3a3e;
+  --joint: #56565c;
+  --frame: rgba(237, 237, 237, 0.11);
+  --frame-fill: rgba(237, 237, 237, 0.012);
+
+  --check: #6b6b71;
+  --check-done: #8f8f95;
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.45), 0 6px 16px -8px rgba(0, 0, 0, 0.55);
+  --shadow-lift: 0 2px 4px rgba(0, 0, 0, 0.4), 0 16px 32px -12px rgba(0, 0, 0, 0.7);
+  --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.4), 0 20px 48px -16px rgba(0, 0, 0, 0.75);
+}
+
+/* ── 浅色 ─────────────────────────────── */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --accent: #c98219;
+  --on-accent: #1d1508;
+  --accent-ring: rgba(201, 130, 25, 0.6);
+  --accent-soft: rgba(201, 130, 25, 0.14);
+  --accent-frame: rgba(201, 130, 25, 0.4);
+  --accent-wash: rgba(201, 130, 25, 0.035);
+
+  --c-red: #e0474c;
+  --c-orange: #e5832a;
+  --c-yellow: #c99a0b;
+  --c-green: #2f9e6a;
+  --c-cyan: #1f98ba;
+  --c-blue: #3b73e0;
+  --c-purple: #8a5bd9;
+
+  --deep: #fafafa;
+  --page: #f2f2f3;
+  --card: #ffffff;
+  --card-top: #ffffff;
+  --raised: #f4f4f5;
+  --raised-2: #ebebed;
+  --done: #ececee;
+
+  --text: #171717;
+  --text-2: #525252;
+  --text-3: #737373;
+
+  --hairline: rgba(23, 23, 23, 0.09);
+  --hairline-2: rgba(23, 23, 23, 0.16);
+  --highlight: rgba(255, 255, 255, 0.9);
+  --hover-veil: rgba(23, 23, 23, 0.025);
+
+  --trunk: #d2d2d6;
+  --link: #cfcfd4;
+  --joint: #a8a8ae;
+  --frame: rgba(23, 23, 23, 0.14);
+  --frame-fill: rgba(23, 23, 23, 0.012);
+
+  --check: #a3a3a8;
+  --check-done: #8a8a90;
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 12px -6px rgba(0, 0, 0, 0.1);
+  --shadow-lift: 0 2px 4px rgba(0, 0, 0, 0.06), 0 16px 32px -12px rgba(0, 0, 0, 0.18);
+  --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.06), 0 20px 48px -16px rgba(0, 0, 0, 0.2);
+}
+
+/* 跟随系统：系统是浅色时用浅色 */
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    color-scheme: light;
+    --accent: #c98219;
+    --on-accent: #1d1508;
+    --accent-ring: rgba(201, 130, 25, 0.6);
+    --accent-soft: rgba(201, 130, 25, 0.14);
+    --accent-frame: rgba(201, 130, 25, 0.4);
+    --accent-wash: rgba(201, 130, 25, 0.035);
+
+    --c-red: #e0474c;
+    --c-orange: #e5832a;
+    --c-yellow: #c99a0b;
+    --c-green: #2f9e6a;
+    --c-cyan: #1f98ba;
+    --c-blue: #3b73e0;
+    --c-purple: #8a5bd9;
+
+  --c-red: #e0474c;
+  --c-orange: #e5832a;
+  --c-yellow: #c99a0b;
+  --c-green: #2f9e6a;
+  --c-cyan: #1f98ba;
+  --c-blue: #3b73e0;
+  --c-purple: #8a5bd9;
+    --deep: #fafafa;
+    --page: #f2f2f3;
+    --card: #ffffff;
+    --card-top: #ffffff;
+    --raised: #f4f4f5;
+    --raised-2: #ebebed;
+    --done: #ececee;
+    --text: #171717;
+    --text-2: #525252;
+    --text-3: #737373;
+    --hairline: rgba(23, 23, 23, 0.09);
+    --hairline-2: rgba(23, 23, 23, 0.16);
+    --highlight: rgba(255, 255, 255, 0.9);
+    --hover-veil: rgba(23, 23, 23, 0.025);
+    --trunk: #d2d2d6;
+    --link: #cfcfd4;
+    --joint: #a8a8ae;
+    --frame: rgba(23, 23, 23, 0.14);
+    --frame-fill: rgba(23, 23, 23, 0.012);
+    --check: #a3a3a8;
+    --check-done: #8a8a90;
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 12px -6px rgba(0, 0, 0, 0.1);
+    --shadow-lift: 0 2px 4px rgba(0, 0, 0, 0.06), 0 16px 32px -12px rgba(0, 0, 0, 0.18);
+    --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.06), 0 20px 48px -16px rgba(0, 0, 0, 0.2);
+  }
+}

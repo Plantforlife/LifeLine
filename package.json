@@ -3,6 +3,7 @@
   "private": true,
   "version": "1.0.0",
   "description": "一条横向的时间主干，每天在上下长出要记住的事",
+  "license": "MIT",
   "homepage": "https://github.com/Plantforlife/LifeLine",
   "repository": {
     "type": "git",

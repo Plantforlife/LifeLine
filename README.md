@@ -6,6 +6,8 @@
 
 <p align="center"><sub>LifeLine is a local-first Windows desktop app that puts to-dos, events, shopping and notes on one horizontal timeline. The interface is in Chinese.</sub></p>
 
+<p align="center"><a href="https://github.com/Plantforlife/LifeLine/releases/latest">下载安装包</a></p>
+
 <br>
 
 <picture>
@@ -61,7 +63,13 @@
 
 ## 安装
 
-目前要自己编译。先装好 Node.js 24、Rust（`stable-msvc`），以及 Visual Studio 的「使用 C++ 的桌面开发」组件，然后：
+从 [Releases](https://github.com/Plantforlife/LifeLine/releases/latest) 下载 `x64-setup.exe`，双击安装，不用管理员权限。要 64 位的 Windows 10 或更新的系统，目前只在 Windows 11 上测过。
+
+安装包没有代码签名，Windows 可能会拦一下：在「Windows 已保护你的电脑」里点「更多信息」，再点「仍要运行」。
+
+### 自己编译
+
+先装好 Node.js 24、Rust（`stable-msvc`），以及 Visual Studio 的「使用 C++ 的桌面开发」组件，然后：
 
 ```powershell
 git clone https://github.com/Plantforlife/LifeLine.git
@@ -91,7 +99,7 @@ npx tauri build
 
 ## 数据放在哪
 
-`%APPDATA%\LifeLine\lifeline.db`，一个 SQLite 文件，可以在设置里换位置。没有账号，什么都不上传。
+`%APPDATA%\LifeLine\lifeline.db`，一个 SQLite 文件，可以在设置里换位置。没有账号，什么都不上传。卸载程序不会删它。
 
 ## 开发
 
@@ -105,6 +113,7 @@ npx tauri build
 | `node scripts/desktop-qa-suite.mjs all` | 自动 QA：开几个测试窗口，用真的鼠标键盘事件跑 135 组操作（先 `npx tauri build`） |
 | `node scripts/desktop-perf.mjs` | 性能测试：塞一年的数据，量滚动、缩放、搜索各要多久 |
 | `node scripts/readme-media.mjs` | 重拍这一页的图（要装 ffmpeg） |
+| `node scripts/release.mjs` | 打发布用的安装包：更新第三方声明，去掉程序里的本机路径 |
 
 测试都用临时目录，不碰正在用的数据。
 
@@ -115,4 +124,6 @@ npx tauri build
 | `src/components` | 画布、卡片、菜单、搜索框 |
 | `src-tauri` | 窗口、数据库、备份 |
 
-拼音读音表的数据来自 [pypinyin](https://github.com/mozillazg/python-pinyin)，许可声明在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+## 许可证
+
+[MIT](LICENSE)。用到的开源组件和它们的许可证列在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，其中拼音读音表的数据来自 [pypinyin](https://github.com/mozillazg/python-pinyin)。

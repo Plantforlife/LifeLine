@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { editHint, editorWidth, metaBelow, nodeSize, priceText, textWidth } from './measure';
+import { compactSize, editHint, editorWidth, metaBelow, nodeSize, priceText, textWidth } from './measure';
 import { L } from './constants';
 import { n } from '../test/helpers';
 
@@ -13,6 +13,14 @@ const busy = {
 };
 
 describe('卡片尺寸', () => {
+  it('只剩标题时按去掉记号的字算宽，两头不多留空', () => {
+    const w = (type: 'text' | 'todo', title: string) => compactSize(n('x', { type, title })).w;
+    expect(w('text', '**读书时抄下来的一段话**')).toBe(w('text', '读书时抄下来的一段话'));
+    expect(w('text', '## 读书时抄下来的一段话\n第二行')).toBe(w('text', '读书时抄下来的一段话'));
+    // 待办不按 Markdown 显示，写了什么就占多宽
+    expect(w('todo', '**读书时抄下来的一段话**')).toBeGreaterThan(w('todo', '读书时抄下来的一段话'));
+  });
+
   it('小图标少时留在标题右边，一行放得下就是一行高', () => {
     const x = n('周会', { reminders: [0], time: '10:00' });
     expect(metaBelow(x, null)).toBe(false);

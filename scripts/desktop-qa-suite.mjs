@@ -1,4 +1,4 @@
-// LifeLine 自动 QA：按 QA清单.md 逐项用真实输入（CDP Input.*，和真鼠标键盘走同一条路）操作正式版测试窗口，
+// LifeLine 自动 QA：逐项用真实输入（CDP Input.*，和真鼠标键盘走同一条路）操作正式版测试窗口，
 // 读数据库和界面核对。每项开跑前把数据重置成同一套种子数据。用临时数据目录，不碰正式数据；
 // 不动系统剪贴板（复制粘贴用模拟的剪贴板事件）。最后正常关窗口，查 -wal 有没有并回主库。
 // 测不到的：真键盘的浏览器快捷键（F5 等，CDP 的按键不走那条路）、真的中文输入法、到点通知、单实例和记窗口位置。
@@ -87,6 +87,19 @@ try {
     const rows = JSON.parse(await cdp.evaluate(`window.__TAURI_INTERNALS__.invoke('db_load').then((r) => JSON.stringify(r))`) ?? '[]');
     return Object.fromEntries(rows.map((s) => JSON.parse(s)).map((n) => [n.id, n]));
   };
+  /** 等画面停稳：所有卡片的位置连着几次看都没变。机器忙的时候，刚打开的窗口要过一会儿才停 */
+  let slowest = 0;
+  const settle = async () => {
+    const t0 = Date.now();
+    let last = null;
+    for (let same = 0; same < 4 && Date.now() - t0 < 8000; ) {
+      const now = await $(`[...document.querySelectorAll('.node[data-node-id], .pill')].map((e) => { const r = e.getBoundingClientRect(); return Math.round(r.left) + ',' + Math.round(r.top); }).join(';')`);
+      same = now === last ? same + 1 : 0;
+      last = now;
+      await wait(60);
+    }
+    slowest = Math.max(slowest, Date.now() - t0);
+  };
   const reset = async (extra = []) => {
     const all = [...SEED, ...extra];
     await $(`(async () => {
@@ -99,7 +112,8 @@ try {
     })()`);
     await wait(400);
     await waitFor(cdp, `document.querySelectorAll('.node[data-node-id]').length >= ${VISIBLE} && !!document.querySelector('.pill.today')`, 15000);
-    await wait(500);
+    await wait(250);
+    await settle();
   };
   const R = (id) => json(`(() => { const e = document.querySelector('[data-node-id="${id}"]:not(.leaving)'); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2 }; })()`);
   const at = (r, fx = 0.3) => [r.x + Math.min(40, r.w * fx), r.cy];
@@ -1762,6 +1776,22 @@ try {
     await wait(300);
     return [off.every((d) => d < 4) && (await zoomText()) === '74%' && !(await menu()), { off, zoom: await zoomText() }];
   });
+  c(
+    'Z7',
+    '缩到只剩标题、列在未定里时，文字节点不露出 Markdown 记号',
+    async () => {
+      const n = await nearMid();
+      await ctrlWheel(3, 100, [n.x, n.y]);
+      await wait(700);
+      const out = await json(`(() => { const t = (id) => { const e = document.querySelector('.node.compact[data-node-id="' + id + '"] > .title'); return e && [e.textContent, e.scrollWidth <= e.clientWidth]; }; return { text: t('MT'), todo: t('MD'), undated: [...document.querySelectorAll('.u-title')].map((e) => e.textContent) }; })()`);
+      return [out.text?.[0] === '粗体标题' && out.text[1] && out.todo?.[0] === '**待办**' && out.undated.includes('未定的标题') && !out.undated.some((t) => t.includes('#')), out];
+    },
+    [
+      node({ id: 'MT', type: 'text', title: '**粗体标题**\n> 引用', date: day(0), order: 90 }),
+      node({ id: 'MD', type: 'todo', title: '**待办**', date: day(0), order: 91 }),
+      node({ id: 'MU', type: 'text', title: '## 未定的标题', date: null, order: 90 }),
+    ],
+  );
 
   // ── 跑 ──
   for (const [i, t] of cases.entries()) {
@@ -1791,7 +1821,7 @@ try {
     });
     const { statSync, existsSync } = await import('node:fs');
     const size = (f) => (existsSync(join(dataDir, f)) ? statSync(join(dataDir, f)).size : -1);
-    const w = { exited, db: size('lifeline.db'), wal: size('lifeline.db-wal') };
+    const w = { exited, db: size('lifeline.db'), wal: size('lifeline.db-wal'), slowest };
     const ok = w.exited && w.wal <= 0 && w.db > 4096;
     results.push({ id: 'WAL', ok, name: '正常关窗口后 -wal 并回主库', detail: w });
     console.log(`${ok ? '✓' : '✗'} WAL 正常关窗口后 -wal 并回主库  ${JSON.stringify(w)}`);

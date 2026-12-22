@@ -588,24 +588,36 @@ fn adopt_profile(roaming: &Path, local: &Path, id: &str) {
     }
 }
 
+/// 测试窗口挪到屏幕外面再显示，不抢焦点。
+/// 不能直接在窗口配置里写屏幕外的位置：窗口库发现那里没有屏幕，会改放到主屏的默认位置，
+/// 真鼠标就会碰到它。它自己的 show() 又会抢焦点，所以直接调系统接口。
+#[cfg(windows)]
+fn show_offscreen(w: &tauri::WebviewWindow) {
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SetWindowPos(hwnd: *mut c_void, after: *mut c_void, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+    }
+    const NOSIZE_NOZORDER_NOACTIVATE_SHOW: u32 = 0x1 | 0x4 | 0x10 | 0x40;
+    if let Ok(h) = w.hwnd() {
+        unsafe { SetWindowPos(h.0, std::ptr::null_mut(), -20000, -20000, 0, 0, NOSIZE_NOZORDER_NOACTIVATE_SHOW) };
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // 测试时（设了 LIFELINE_DATA_DIR）不限制只开一个、不记窗口位置，免得和正在用的那个互相影响
     let testing = std::env::var_os("LIFELINE_DATA_DIR").is_some();
     let mut context = tauri::generate_context!();
     // 自动测试开的窗口别打扰正在用电脑的人：offscreen 放到屏幕外面，quiet 照常显示但不抢焦点；都不进任务栏
-    if testing {
-        let how = std::env::var("LIFELINE_TEST_WINDOW").unwrap_or_default();
-        if how == "offscreen" || how == "quiet" {
-            for w in &mut context.config_mut().app.windows {
-                w.focus = false;
-                w.skip_taskbar = true;
-                if how == "offscreen" {
-                    w.center = false;
-                    w.x = Some(-8000.0);
-                    w.y = Some(-8000.0);
-                }
-            }
+    let how = std::env::var("LIFELINE_TEST_WINDOW").unwrap_or_default();
+    let offscreen = testing && how == "offscreen";
+    if offscreen || (testing && how == "quiet") {
+        for w in &mut context.config_mut().app.windows {
+            w.focus = false;
+            w.skip_taskbar = true;
+            // 先藏着建，建好了再挪到屏幕外面显示（见 show_offscreen）
+            w.visible = !offscreen;
         }
     }
     // 要赶在窗口和 WebView 建起来之前
@@ -662,6 +674,10 @@ pub fn run() {
             if testing {
                 if let Some(w) = app.get_webview_window("main") {
                     let _ = w.set_title("LifeLine（测试数据）");
+                    #[cfg(windows)]
+                    if offscreen {
+                        show_offscreen(&w);
+                    }
                 }
             }
             Ok(())

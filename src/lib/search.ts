@@ -4,7 +4,7 @@
 // 结果按日期从新到旧排，未定的排最后。
 
 import type { LNode, NodeMap } from '../model/types';
-import { firstLine } from '../model/types';
+import { firstLine, plain } from '../model/types';
 import { dayLabel, daysBetween } from './dates';
 import { displayUrl } from './markdown';
 import { findPinyin, pinyinWord, type PinyinWord } from './pinyin';
@@ -142,15 +142,6 @@ export function searchNodes(nodes: NodeMap, text: string): SearchResult {
   }
   last = { nodes, text, result };
   return result;
-}
-
-/** 一行 Markdown 去掉记号只留字：「- [ ] 买菜」→「买菜」、「**重要**」→「重要」、「[标题](网址)」→「标题」 */
-export function plain(line: string): string {
-  return line
-    .replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, '')
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/\*\*|__|~~|`/g, '')
-    .trim();
 }
 
 /** 这些词在 text 里出现的位置（字一样的、读音对得上的；合并重叠的） */

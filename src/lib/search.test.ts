@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { crumbOf, describeHit, fold, hitDate, marksOf, matches, parseQuery, plain, searchNodes, startIndex } from './search';
+import { plain } from '../model/types';
+import { crumbOf, describeHit, fold, hitDate, marksOf, matches, parseQuery, searchNodes, startIndex } from './search';
 import { map, n, TODAY } from '../test/helpers';
 
 describe('搜索：比较用的字', () => {

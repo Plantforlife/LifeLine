@@ -2,7 +2,7 @@
 // 逾期画布用的是同一份数据的过滤视图：父节点没逾期的子项提到根层级，并记下它的父节点路径。
 
 import type { LNode, NodeMap } from './types';
-import { firstLine, isActive } from './types';
+import { isActive, titleText } from './types';
 import { rootOf } from './tree';
 
 export function isOverdue(n: LNode, today: string): boolean {
@@ -37,7 +37,7 @@ export function overdueView(nodes: NodeMap, today: string): OverdueView {
       let p: LNode | undefined = parent;
       while (p) {
         // 只写第一行：父节点下面几行小字不该混进路径里
-        path.unshift(firstLine(p.title) || '未命名');
+        path.unshift(titleText(p) || '未命名');
         p = p.parentId ? nodes[p.parentId] : undefined;
       }
       crumbs.set(n.id, path.join(' › ') + ' › ');

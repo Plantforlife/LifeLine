@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useStore } from '../store/store';
 import { nextDateOf } from '../model/recurrence';
+import { titleText } from '../model/types';
 import { dayLabel, todayKey } from '../lib/dates';
 
 /** 重复事项完成时的询问：子项要不要带到下一次 */
@@ -26,7 +27,7 @@ export function Dialog() {
   if (!dialog) return null;
   const st = useStore.getState();
   const first = nodes[dialog.about[0]];
-  const name = first ? `「${first.title || '未命名'}」` : '';
+  const name = first ? `「${titleText(first) || '未命名'}」` : '';
   const today = todayKey();
 
   {

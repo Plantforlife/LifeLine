@@ -9,7 +9,7 @@ import { childPlacement } from '../model/actions';
 import { L, PLACEHOLDER_TITLE } from '../layout/constants';
 import { editorWidth, textWidth } from '../layout/measure';
 import { isAncestor, subtree } from '../model/tree';
-import { firstLine, type LNode } from '../model/types';
+import { titleText, type LNode } from '../model/types';
 import { overdueView } from '../model/overdue';
 import { dayLabel } from '../lib/dates';
 import { normalizeUrl } from '../lib/markdown';
@@ -601,7 +601,8 @@ export function Canvas() {
     const st = useStore.getState();
     const w = toWorld(p);
     const box = layout.boxes.get(g.id);
-    const title = firstLine(st.nodes[g.id]?.title ?? '') || PLACEHOLDER_TITLE;
+    const node = st.nodes[g.id];
+    const title = (node && titleText(node)) || PLACEHOLDER_TITLE;
     const ghost = box
       ? { x: w.x - g.grabX, y: w.y - g.grabY, w: box.w, title, count: g.ids.length, plus: g.mode === 'copy', fresh: false }
       : g.fromPanel
@@ -643,7 +644,8 @@ export function Canvas() {
       if (w.y >= y0 && w.y <= y1 && w.x >= tb.x - L.INDENT && w.x <= Math.max(tb.x + tb.w, pv.x + pv.w)) nestId = tb.id;
     }
     if (nestId) {
-      const name = firstLine(st.nodes[nestId]?.title ?? '') || PLACEHOLDER_TITLE;
+      const into = st.nodes[nestId];
+      const name = (into && titleText(into)) || PLACEHOLDER_TITLE;
       const chip = { x: p.x, y: p.y, text: `${g.mode === 'copy' ? '复制进' : '放进'}「${name.slice(0, 16)}」` };
       // 换了一个节点：先只描边，停稳一小会儿才排进小节点、让别的节点让开。
       // 拖着经过中间的节点时别的节点就不会跟着跳，要放的那个也不会被推走；没等到就松手也照样放进去

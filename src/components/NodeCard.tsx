@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { Check, Flag, Link2, MapPin, Minus, Repeat } from 'lucide-react';
 import type { LNode, NodeType } from '../model/types';
-import { firstLine, hasCheck, isActive } from '../model/types';
+import { hasCheck, isActive, titleText } from '../model/types';
 import { PLACEHOLDER_TITLE } from '../layout/constants';
 import { META_ICON, cardParts, deadlineText, editHint, metaBelow, metaIcons, prioMark, timeText } from '../layout/measure';
 import { displayUrl, renderMarkdown } from '../lib/markdown';
@@ -361,7 +361,7 @@ export const NodeCard = memo(function NodeCard({
         <span className="title">
           {node.type === 'todo' && node.priority > 0 && <span className={`prio p${node.priority}`}>{'!'.repeat(node.priority)} </span>}
           {crumb && <span className="crumb">{crumb}</span>}
-          {firstLine(node.title) || PLACEHOLDER_TITLE}
+          {titleText(node) || PLACEHOLDER_TITLE}
         </span>
       )}
       {opened.current && <CardBody node={node} today={today} progress={progress} crumb={crumb} editing={editing} />}

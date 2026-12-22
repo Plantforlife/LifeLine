@@ -3,7 +3,7 @@
 
 import { EDIT_HINT, L, PLACEHOLDER_TITLE } from './constants';
 import type { LNode, NodeType } from '../model/types';
-import { firstLine, hasCheck, restLines } from '../model/types';
+import { firstLine, hasCheck, restLines, titleText } from '../model/types';
 import { shortDate, todayKey } from '../lib/dates';
 
 /** 和 styles/tokens.css 的 --font、--mono 一致：量出来的宽度才和显示的一样 */
@@ -154,7 +154,7 @@ export const COMPACT_H = 28;
 
 /** 只剩标题的卡片：一行，太长显示省略号 */
 export function compactSize(n: LNode, crumb?: string): { w: number; h: number } {
-  const text = prioMark(n) + (crumb ?? '') + (firstLine(n.title) || PLACEHOLDER_TITLE);
+  const text = prioMark(n) + (crumb ?? '') + (titleText(n) || PLACEHOLDER_TITLE);
   const w = Math.min(200, Math.max(72, Math.ceil(textWidth(text)) + L.PAD_X * 2 + 2 + (n.color ? 3 : 0)));
   return { w, h: COMPACT_H };
 }

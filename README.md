@@ -102,7 +102,7 @@ npx tauri build
 | `npx tauri dev` | 开发版，改了界面马上生效 |
 | `npm run dev` | 只开界面，在浏览器里看；地址加 `?demo` 会放一份示例数据 |
 | `npm test` | 单元测试；Rust 那边在 `src-tauri` 下跑 `cargo test` |
-| `node scripts/desktop-qa-suite.mjs all` | 自动 QA：开几个测试窗口，用真的鼠标键盘事件跑 134 组操作（先 `npx tauri build`） |
+| `node scripts/desktop-qa-suite.mjs all` | 自动 QA：开几个测试窗口，用真的鼠标键盘事件跑 135 组操作（先 `npx tauri build`） |
 | `node scripts/desktop-perf.mjs` | 性能测试：塞一年的数据，量滚动、缩放、搜索各要多久 |
 | `node scripts/readme-media.mjs` | 重拍这一页的图（要装 ffmpeg） |
 

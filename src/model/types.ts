@@ -154,6 +154,21 @@ export const firstLine = (title: string): string => {
   return i < 0 ? title : title.slice(0, i);
 };
 
+/** 一行 Markdown 去掉记号只留字：「- [ ] 买菜」→「买菜」、「**重要**」→「重要」、「[标题](网址)」→「标题」 */
+export function plain(line: string): string {
+  return line
+    .replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, '')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\*\*|__|~~|`/g, '')
+    .trim();
+}
+
+/** 只写一行标题的地方用。文字节点的正文是 Markdown，记号去掉只留字；别的类型写什么显示什么 */
+export function titleText(n: Pick<LNode, 'type' | 'title'>): string {
+  const line = firstLine(n.title);
+  return n.type === 'text' ? plain(line).replace(/\*(\S(?:[^*]*\S)?)\*/g, '$1') || line : line;
+}
+
 /** 正文第一行以后的部分 */
 export const restLines = (title: string): string => {
   const i = title.indexOf('\n');

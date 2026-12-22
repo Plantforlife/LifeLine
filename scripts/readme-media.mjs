@@ -2,7 +2,7 @@
 // 一帧一帧地推进、一帧一帧地截图，再交给 ffmpeg 合成。拍出来不掉帧，每次都一样。
 //
 // 用法：先 `npx tauri build`，再 `node scripts/readme-media.mjs [hero,details,zoom,outline,drag,search] [输出文件夹]`
-// 要装好 ffmpeg（带 libsvtav1、libwebp）。
+// 要装好 ffmpeg（带 libsvtav1）。
 
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';

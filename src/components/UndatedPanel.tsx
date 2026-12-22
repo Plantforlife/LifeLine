@@ -2,7 +2,7 @@ import { memo, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Inbox } from 'lucide-react';
 import { useStore } from '../store/store';
 import type { LNode } from '../model/types';
-import { firstLine, hasCheck } from '../model/types';
+import { hasCheck, titleText } from '../model/types';
 import { undatedRoots } from '../model/actions';
 import { kids } from '../model/tree';
 import { refs } from '../store/refs';
@@ -120,7 +120,7 @@ export const UndatedPanel = memo(function UndatedPanel({
             ) : (
               <span className="u-dot" style={node.color ? { background: `var(--c-${node.color})` } : undefined} />
             )}
-            <span className="u-title">{firstLine(node.title) || '未命名'}</span>
+            <span className="u-title">{titleText(node) || '未命名'}</span>
             {kids(nodes, node.id).length > 0 && (
               <button
                 className="icon-btn small"

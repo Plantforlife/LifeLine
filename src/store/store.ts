@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import type { Change, LNode, NodeMap, Status } from '../model/types';
-import { hasCheck } from '../model/types';
+import { hasCheck, titleText } from '../model/types';
 import * as A from '../model/actions';
 import { resolveStatus, type StatusAnswers, type StatusQuestion } from '../model/recurrence';
 import { isAncestor as isAncestorOf, kids, repairTree, siblings } from '../model/tree';
@@ -718,7 +718,7 @@ export const useStore = create<State>()((set, get) => {
       }
       const t = get().nodes[targetId];
       get().dispatch(ids.length > 1 ? `放进子项 ${ids.length} 项` : '放进子项', changes);
-      get().showToast(`已放进「${(t?.title.split('\n')[0] || '未命名').slice(0, 20)}」`, 'undo');
+      get().showToast(`已放进「${((t && titleText(t)) || '未命名').slice(0, 20)}」`, 'undo');
     },
 
     deleteNodes(ids, label = '删除') {

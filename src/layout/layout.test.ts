@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeLayout, PREVIEW_ID, stackKey } from './layout';
+import { branchPath, computeLayout, PREVIEW_ID, stackKey } from './layout';
 import { L } from './constants';
 import { map, n, TODAY } from '../test/helpers';
 
@@ -48,6 +48,22 @@ describe('主干和日期框', () => {
     expect(spines).toHaveLength(3);
     expect(spines.every((s) => s.d.startsWith(`M`) && s.d.includes(' 0V'))).toBe(true);
     expect(lay.days[0].joints).toHaveLength(2);
+  });
+
+  it('折线记着每一根连到谁、连在哪：多一根少一根时才知道怎么长、怎么缩', () => {
+    const lay = computeLayout(map(n('p'), n('k1', { parentId: 'p' }), n('k2', { parentId: 'p', order: 1 }), n('q', { order: 1 })), opts);
+    const [child, spine] = ['child', 'spine'].map((k) => lay.connectors.find((c) => c.kind === k)!);
+    expect(child.to.map((t) => t.id)).toEqual(['k1', 'k2']);
+    expect(spine.to.map((t) => t.id)).toEqual(['p', 'q']);
+    for (const c of [child, spine]) {
+      for (const t of c.to) {
+        const b = lay.boxes.get(t.id)!;
+        expect(t.x).toBe(b.x);
+        expect(t.y).toBeGreaterThan(b.y);
+        expect(t.y).toBeLessThan(b.y + b.h);
+      }
+      expect(branchPath(c.x, c.y, c.to, c.dir)).toBe(c.d);
+    }
   });
 });
 

@@ -1,7 +1,7 @@
 // 视图（平移 + 缩放）的计算：动画每一步走到哪、到没到，以及换了排版以后怎么让指针下的东西留在原处。
 // 屏幕坐标 = 世界坐标 × zoom + pan。
 
-import { dayAtX, type Layout, type NodeBox } from './layout';
+import { dayAtX, type DayBox, type Layout, type NodeBox } from './layout';
 
 export interface View {
   panX: number;
@@ -69,6 +69,52 @@ export function samePlace(from: Layout, to: Layout, p: Point): Point {
   if (!near) return { x: along(p.x, a.x, a.w, b.x, b.w), y: p.y };
   const n = to.boxes.get(near.id) as NodeBox;
   return { x: along(p.x, near.x, near.w, n.x, n.w), y: along(p.y, near.y, near.h, n.y, n.h) };
+}
+
+/**
+ * 别处改的换上来，排版变了：整张画布挪多少（世界坐标），眼前的东西才留在原处。
+ * 正在写的（hold）看得见就认它；不然认今天，再不然认离中间最近的那一天。
+ * 上下一般不挪，主干是大家的准绳；滚远了看不见主干时，才认离中间最近的那张卡片
+ */
+export function stayPut(from: Layout, to: Layout, v: View, w: number, h: number, hold: string | null): Point {
+  const [x0, y0, x1, y1] = seen(v, w, h);
+  const inside = (b: { x: number; w: number }) => b.x + b.w > x0 && b.x < x1;
+  const held = hold ? from.boxes.get(hold) : undefined;
+  const then = held && to.boxes.get(held.id);
+  if (held && then && inside(held) && held.y + held.h > y0 && held.y < y1) return { x: then.x - held.x, y: then.y - held.y };
+
+  const cx = (x0 + x1) / 2;
+  const cy = (y0 + y1) / 2;
+  let day: DayBox | null = null;
+  let best = Infinity;
+  for (const d of from.days) {
+    if (!inside(d) || !to.dayByDate.has(d.date)) continue;
+    const off = d.isToday ? -1 : Math.abs(d.x + d.w / 2 - cx);
+    if (off < best) {
+      best = off;
+      day = d;
+    }
+  }
+  if (!day) return { x: 0, y: 0 };
+  const x = (to.dayByDate.get(day.date) as DayBox).x - day.x;
+  if (y0 <= 0 && y1 >= 0) return { x, y: 0 };
+
+  let y = 0;
+  best = Infinity;
+  for (const d of from.days) {
+    if (!inside(d)) continue;
+    for (const list of d.stacks.values())
+      for (const b of list) {
+        const n = to.boxes.get(b.id);
+        if (n?.date !== b.date) continue;
+        const off = Math.hypot(b.x + b.w / 2 - cx, b.y + b.h / 2 - cy);
+        if (off < best) {
+          best = off;
+          y = n.y - b.y;
+        }
+      }
+  }
+  return { x, y };
 }
 
 /**

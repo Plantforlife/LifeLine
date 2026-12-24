@@ -1,7 +1,7 @@
 // 拍 README 里的截图和动图：用随机样本（sample.mjs）开一个测试窗口，把页面里的时间接管过来，
 // 一帧一帧地推进、一帧一帧地截图，再交给 ffmpeg 合成。拍出来不掉帧，每次都一样。
 //
-// 用法：先 `npx tauri build`，再 `node scripts/readme-media.mjs [hero,details,zoom,outline,drag,search] [输出文件夹]`
+// 用法：先 `npx tauri build`，再 `node scripts/readme-media.mjs [hero,details,undated,phone,zoom,outline,drag,search] [输出文件夹]`
 // 要装好 ffmpeg（带 libsvtav1）。
 
 import { spawnSync } from 'node:child_process';
@@ -10,11 +10,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { connect, freePort, launch, wait, waitFor } from './cdp.mjs';
+import { openBrowser, openPhone } from './phone.mjs';
 import { sample } from './sample.mjs';
+import { buildWeb, DEMO_KEY, serveWeb } from './web.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const exe = process.env.LIFELINE_EXE ?? join(root, 'src-tauri', 'target', 'release', 'lifeline.exe');
-const want = (process.argv[2] ?? 'hero,details,zoom,outline,drag,search').split(',');
+const want = (process.argv[2] ?? 'hero,details,undated,phone,zoom,outline,drag,search').split(',');
 const out = process.argv[3] ?? join(root, 'docs');
 mkdirSync(out, { recursive: true });
 if (!existsSync(exe)) throw new Error('找不到 ' + exe + '，先运行 npx tauri build');
@@ -116,7 +118,7 @@ async function studio({ w, h, dpr, theme = 'dark', seed = 71, panel = true, node
   await waitFor(cdp, `!!document.querySelector('.canvas .pill.today')`, 20000);
   const nodes = edit(sample({ seed, today: TODAY }));
   await $(`window.__TAURI_INTERNALS__.invoke('db_apply', { changes: ${JSON.stringify(nodes.map((n) => ({ id: n.id, before: null, after: n })))} })`);
-  await $(`localStorage.setItem('lifeline.settings', JSON.stringify({ themePref: '${theme}', showProgress: true, panelCollapsed: ${!panel}, notifyAtTime: false })); 1`);
+  await $(`localStorage.setItem('lifeline.settings', JSON.stringify({ themePref: '${theme}', showProgress: true, panelCollapsed: ${!panel}, panelBig: ${panel === 'big'}, notifyAtTime: false })); 1`);
   await cdp.send('Page.reload');
   await wait(600);
   await waitFor(cdp, `document.querySelectorAll('.node[data-node-id]').length > 5 && !!document.querySelector('.pill.today')`, 20000);
@@ -203,7 +205,7 @@ async function film(name, opt, act) {
     },
     rect: async (sel) => JSON.parse(await s.$(`(() => { const e = ${sel.startsWith('(') ? sel : `document.querySelector(${JSON.stringify(sel)})`}; if (!e) return 'null'; const r = e.getBoundingClientRect(); return JSON.stringify({ x: r.left, y: r.top, w: r.width, h: r.height }); })()`)),
     /** 按标题找卡片 */
-    card: (title) => d.rect(`([...document.querySelectorAll('.node[data-node-id]:not(.leaving)')].find((e) => (e.querySelector('.title, .card-md')?.textContent ?? '').trim() === ${JSON.stringify(title)}))`),
+    card: (title) => d.rect(`([...document.querySelectorAll('.node[data-node-id]')].find((e) => (e.querySelector('.title, .card-md')?.textContent ?? '').trim() === ${JSON.stringify(title)}))`),
     /** 指针走过去：起步、停下都慢 */
     move: async (tx, ty, ms = 600) => {
       const [fx, fy] = [x, y];
@@ -304,6 +306,20 @@ const lift = (d) =>
     await d.hold(900);
   });
 
+/** 未定的四栏都放上几条 */
+function spread(all) {
+  const when = { 给台式机清灰: 1, 学会游自由泳: 2, 把老照片扫进电脑: 2, '想去的地方：敦煌': 3 };
+  const loose = all.find((n) => !n.date && !n.parentId);
+  const far = all.find((n) => n.title === '想去的地方：敦煌');
+  const more = (id, title, o) => ({ ...loose, id, title, type: 'todo', order: 9, ...o });
+  return [
+    ...all.map((n) => (n.date ? n : { ...n, col: when[n.title] ?? n.col })),
+    more('u1', '换一把办公椅', { type: 'shopping', price: 1299 }),
+    more('u2', '约牙医', { col: 1, note: '最好周末上午' }),
+    more('u3', '先约莫高窟的票', { type: 'text', col: 3, parentId: far.id }),
+  ];
+}
+
 const scenes = {
   /** 整个窗口，深色、浅色各一张 */
   async hero() {
@@ -325,7 +341,8 @@ const scenes = {
 
   /** 三个细节：属性快填、右键菜单、按月跳转 */
   async details() {
-    const s = await studio({ w: 1040, h: 650, dpr: 2, panel: false });
+    const H = 720;
+    const s = await studio({ w: 1040, h: H, dpr: 2, panel: false });
     const at = async (sel) => JSON.parse(await s.$(`(() => { const r = (${sel}).getBoundingClientRect(); return JSON.stringify([r.left + r.width * 0.75, r.top + Math.min(20, r.height / 2)]); })()`));
     const card = (t) => at(`[...document.querySelectorAll('.node[data-node-id]')].find((e) => e.querySelector('.title')?.textContent.trim() === ${JSON.stringify(t)})`);
     const mouse = (type, [x, y], o = {}) => s.cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'none', buttons: 0, clickCount: 1, ...o });
@@ -339,22 +356,73 @@ const scenes = {
       await s.cdp.send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', key: k, code, windowsVirtualKeyCode: vk, ...(text ? { text, unmodifiedText: text } : {}) });
       await wait(500);
     };
-    const [w, h, gap] = [344 * 2, 480 * 2, 16 * 2];
+    const [w, h, gap] = [370 * 2, 576 * 2, 16 * 2];
     const items = [];
     const take = async (sx, sy) => items.push({ png: await s.grab(), sx: sx * 2, sy: sy * 2, w, h, x: items.length * (w + gap), y: 0 });
+    /** 对着弹出来的那一块拍：左边、上边各留一点 */
+    const around = async (sel, left, top) => {
+      const [x, y] = JSON.parse(await s.$(`(() => { const r = document.querySelector('${sel}').getBoundingClientRect(); return JSON.stringify([r.left, r.top]); })()`));
+      await take(Math.round(x - left), Math.round(Math.max(0, Math.min(y - top, H - h / 2))));
+    };
     await click(await card('订高铁票'));
     await key('`', 'Backquote', 192, '`');
-    await take(300, 152);
+    await around('.attrs', 12, 28);
     await key('Escape', 'Escape', 27);
     await key('Escape', 'Escape', 27);
     await click(await card('回复评审意见'), 'right');
-    await take(300, 170);
+    await around('.ctxmenu', 128, 28);
     await key('Escape', 'Escape', 27);
     await key('Escape', 'Escape', 27);
     await click(await at(`document.querySelector('.month-label')`));
-    await take(354, 0);
+    await take(340, 0);
     await compose(s, join(out, 'details.png'), { w: w * 3 + gap * 2, h, radius: 24, line: 'rgba(237,237,237,0.12)', items });
     await s.close();
+  },
+
+  /** 未定放大成小时间轴，底下是大时间轴 */
+  async undated() {
+    const s = await studio({
+      w: 1280,
+      h: 760,
+      dpr: 2,
+      panel: 'big',
+      nodes: spread,
+    });
+    const [w, h] = [1280 * 2, 664 * 2];
+    await compose(s, join(out, 'undated.png'), { w, h, radius: 24, line: 'rgba(237,237,237,0.12)', items: [{ png: await s.grab(), sx: 0, sy: 0, w, h, x: 0, y: 0 }] });
+    await s.close();
+  },
+
+  /** 手机上：时间轴、总览、未定 */
+  async phone() {
+    const dir = mkdtempSync(join(tmpdir(), 'lifeline-media-'));
+    await buildWeb(join(dir, 'web'), { demo: true });
+    const web = await serveWeb(join(dir, 'web'));
+    const browser = await openBrowser(dir);
+    const all = Object.fromEntries(spread(sample({ seed: 71, today: TODAY })).map((n) => [n.id, n]));
+    const [w, h, gap] = [393, 760, 24];
+    const m = await openPhone(browser, web.url, {
+      width: w,
+      height: h,
+      insets: [14, 14],
+      theme: 'dark',
+      before: `${CLOCK}; if (!localStorage.getItem('${DEMO_KEY}')) localStorage.setItem('${DEMO_KEY}', ${JSON.stringify(JSON.stringify(all))});`,
+    });
+    const $ = async (expression) => (await m.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })).result.value;
+    const items = [];
+    const take = async () => items.push({ png: Buffer.from((await m.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'), sx: 0, sy: 0, w: w * 2, h: h * 2, x: items.length * (w + gap) * 2, y: 0 });
+    await wait(900);
+    await take();
+    await m.tap('总览', 1200);
+    await take();
+    await m.tap('总览', 1200);
+    await m.tap('.tray', 1200);
+    await take();
+    await compose({ $ }, join(out, 'phone.png'), { w: (w * 3 + gap * 2) * 2, h: h * 2, radius: 40, line: 'rgba(237,237,237,0.12)', items });
+    browser.close();
+    web.close();
+    await wait(500);
+    rmSync(dir, { recursive: true, force: true });
   },
 
   /** 缩放三档：完整卡片 → 只剩标题 → 概览，再点一天放大进去，最后回到今天（首尾接得上） */

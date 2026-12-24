@@ -17,14 +17,15 @@ export function random(seed) {
   };
 }
 
-/** [写什么, 标签] */
+/** [写什么, 标签, 备注] */
 const TODO = [
-  ['取快递\n驿站 3 号架'], ['交水电费', '家里'], ['给绿萝浇水'], ['换床单', '家里'], ['预约体检'], ['还图书馆的书'], ['清理冰箱', '家里'], ['备份手机照片'], ['给自行车打气'], ['洗车'], ['写周报', '工作'], ['回房东消息'],
+  ['取快递', '', '驿站 3 号架'], ['交水电费', '家里'], ['给绿萝浇水'], ['换床单', '家里'], ['预约体检'], ['还图书馆的书'], ['清理冰箱', '家里'], ['备份手机照片'], ['给自行车打气'], ['洗车'], ['写周报', '工作'], ['回房东消息'],
   ['换净水器滤芯'], ['退掉那双鞋'], ['整理书桌'], ['寄明信片'], ['修台灯'], ['换灯泡'], ['订高铁票', '出行'], ['续宽带'], ['跑步 5 公里', '运动'], ['给妈妈打电话'], ['晒被子'], ['擦窗户', '家里'], ['练琴半小时'],
   ['背 20 个单词', '学习'], ['倒垃圾'], ['核对预算表', '工作'], ['回复评审意见', '工作'], ['拉伸 15 分钟', '运动'],
 ];
+/** [写什么, 几点, 在哪, 备注] */
 const EVENT = [
-  ['周会\n带上周报', '10:00', '3 楼会议室'], ['牙医复诊', '15:30', '口腔门诊'], ['羽毛球', '19:30', '体育馆 2 号场'], ['看展', '14:00', '美术馆'], ['和同学吃饭', '18:30', '老城面馆'],
+  ['周会', '10:00', '3 楼会议室', '带上周报'], ['牙医复诊', '15:30', '口腔门诊'], ['羽毛球', '19:30', '体育馆 2 号场'], ['看展', '14:00', '美术馆'], ['和同学吃饭', '18:30', '老城面馆'],
   ['看电影', '20:10', '影城 5 号厅'], ['理发', '11:00', '楼下理发店'], ['线上分享会', '20:00', ''], ['带猫打疫苗', '16:00', '宠物医院'], ['看房', '13:30', '地铁口集合'], ['游泳课', '09:00', '游泳馆'],
 ];
 const SHOP = [
@@ -96,11 +97,11 @@ export function sample({ seed = 71, today, past = 75, next = 45, busy = 1 }) {
       if (off !== 0) for (let i = 0; i < Math.max(1, Math.round(busy)); i++) if (r.chance(0.17)) kinds.push(r.chance(0.8) ? 'tree' : 'note');
       for (const k of kinds) {
         if (k === 'todo') {
-          const [title, tag] = todo();
-          add({ ...place(col), ...look(), type: 'todo', title, tags: tag ? [tag] : [], status: settled('todo'), priority: r.chance(0.1) ? r.int(1, 3) : 0 });
+          const [title, tag, note = ''] = todo();
+          add({ ...place(col), ...look(), type: 'todo', title, note, tags: tag ? [tag] : [], status: settled('todo'), priority: r.chance(0.1) ? r.int(1, 3) : 0 });
         } else if (k === 'event') {
-          const [title, time, location] = event();
-          add({ ...place(col), ...look(), type: 'event', title, time, location });
+          const [title, time, location, note = ''] = event();
+          add({ ...place(col), ...look(), type: 'event', title, note, time, location });
         } else if (k === 'shop') {
           const [title, price, qty] = shop();
           add({ ...place(col), type: 'shopping', title, price, qty, status: settled('shopping') });

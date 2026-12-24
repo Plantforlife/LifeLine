@@ -13,7 +13,7 @@ const out = join(root, 'THIRD_PARTY_NOTICES.md');
 const MARK = '<!-- 从这里往下由 scripts/third-party.mjs 生成，别手改 -->';
 
 /** 能选的时候按这个顺序挑一种 */
-const PREFER = ['MIT', 'MIT-0', 'Apache-2.0', 'ISC', 'BSD-3-Clause', 'Zlib', 'Unlicense', 'CC0-1.0', 'Unicode-3.0', 'MPL-2.0'];
+const PREFER = ['MIT', 'MIT-0', 'Apache-2.0', 'ISC', 'BSD-3-Clause', 'Zlib', 'Unlicense', 'CC0-1.0', 'Unicode-3.0', 'MPL-2.0', 'CDLA-Permissive-2.0'];
 /** 怎么认出一份文件是哪种许可证（空白先压成一个空格） */
 const SIGN = {
   MIT: /Permission is hereby granted, free of charge, to any person obtaining/i,
@@ -26,6 +26,8 @@ const SIGN = {
   'CC0-1.0': /CC0 1\.0 Universal/i,
   'Unicode-3.0': /UNICODE LICENSE V3/i,
   'MPL-2.0': /Mozilla Public License,? Version 2\.0|Mozilla Public License Version 2\.0/i,
+  // 根证书的清单是数据，不是代码
+  'CDLA-Permissive-2.0': /Community Data License Agreement - Permissive - Version 2\.0/i,
 };
 /** 包里没带许可证文件的，跟着同一个项目的另一个包走 */
 const SAME_AS = {

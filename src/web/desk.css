@@ -1,0 +1,207 @@
+/* 电脑网页比桌面程序多出来的那几样。颜色、卡片、主干都用 app.css 里现成的 */
+
+/* 右边没有窗口按钮了，别贴着边 */
+.topbar {
+  padding-right: 8px;
+}
+
+/* 网页的窗口能拖得比桌面程序（最窄 900）窄得多：先收掉文字，再收掉有快捷键的，标志和常用的留到最后 */
+@media (max-width: 760px) {
+  .topbar:has(.tabs) .word {
+    display: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .topbar .zoom,
+  .topbar [aria-label="撤销"],
+  .topbar [aria-label="重做"] {
+    display: none;
+  }
+}
+
+@media (max-width: 540px) {
+  .topbar {
+    gap: 2px;
+  }
+
+  .topbar [aria-label="上个月"],
+  .topbar [aria-label="下个月"] {
+    display: none;
+  }
+}
+
+/* 别的浏览器不认 app.css 里那种滚动条写法 */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--raised-2) transparent;
+  }
+}
+
+.door {
+  /* 主干在正中间：画布打开时停在今天，也是这个位置。窗口太矮就往上挪，下面的格子和提示都看得见 */
+  --trunk-y: clamp(28px, 100% - 288px, 50%);
+
+  position: fixed;
+  z-index: 50;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--page);
+  transition: opacity 280ms var(--ease);
+}
+
+.door.out {
+  pointer-events: none;
+  opacity: 0;
+}
+
+.door-in {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--raised-2) transparent;
+}
+
+.door .trunk {
+  top: var(--trunk-y);
+  animation: grow 700ms var(--ease);
+}
+
+@keyframes grow {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+/* 挂在主干下面的这一天。里面的尺寸和 layout/constants.ts 对上：第一格离主干 28，格子之间 8 */
+.door-day {
+  position: absolute;
+  top: var(--trunk-y);
+  left: calc(50% - 128px);
+  width: 256px;
+  padding: 28px 0 24px;
+  animation: hang 360ms var(--ease) backwards;
+}
+
+@keyframes hang {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.door-day .pill {
+  left: 50%;
+}
+
+.door-day .frame {
+  inset: 16px -24px 8px;
+}
+
+.door-day .links,
+.door-day .joint {
+  left: -12px;
+}
+
+.door-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 12px;
+  background: linear-gradient(180deg, var(--card-top), var(--card));
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--hairline), inset 0 1px 0 var(--highlight), var(--shadow-card);
+  transition: box-shadow 140ms var(--ease);
+}
+
+.door-cell + .door-cell {
+  margin-top: 8px;
+}
+
+.door-cell:hover {
+  box-shadow: inset 0 0 0 1px var(--hairline-2), inset 0 1px 0 var(--highlight), var(--shadow-card);
+}
+
+.door-cell:focus-within {
+  box-shadow: inset 0 0 0 1px var(--accent-ring), 0 0 0 3px var(--accent-soft);
+}
+
+.door-cell span {
+  flex: none;
+  width: 64px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.door-cell input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  font: inherit;
+  color: var(--text);
+  background: none;
+  border: 0;
+  outline: 0;
+  user-select: text;
+}
+
+/* 浏览器替你填好的那格，底色别变成一块蓝 */
+.door-cell input:autofill {
+  -webkit-text-fill-color: var(--text);
+  transition: background-color 9999s;
+}
+
+.door-go {
+  position: relative;
+  width: 100%;
+  height: 36px;
+  margin-top: 12px;
+  font-weight: 500;
+  color: var(--page);
+  background: var(--text);
+  border: 0;
+  border-radius: 10px;
+  transition: opacity 140ms var(--ease), transform 140ms var(--ease);
+}
+
+.door-go:hover {
+  opacity: 0.9;
+}
+
+.door-go:active {
+  transform: scale(0.98);
+}
+
+.door-go:disabled {
+  opacity: 0.5;
+}
+
+.door-go:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 2px;
+}
+
+.door-day .say {
+  position: relative;
+  margin: 12px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+  text-wrap: pretty;
+}
+
+.door-day .say.bad {
+  color: var(--danger);
+}
+
+/* 没有格子的时候（连不上、正在拿）：文字居中挂在牌子底下 */
+.door-day .pill:not(.today) + .say {
+  margin-top: 0;
+  text-align: center;
+}

@@ -2,10 +2,12 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from '
 import { Check, Flag, Link2, MapPin, Minus, Repeat } from 'lucide-react';
 import type { LNode, NodeType } from '../model/types';
 import { hasCheck, isActive, titleText } from '../model/types';
-import { PLACEHOLDER_TITLE } from '../layout/constants';
-import { META_ICON, cardParts, deadlineText, editHint, metaBelow, metaIcons, prioMark, timeText } from '../layout/measure';
+import { EDIT_HINT, NOTE_HINT, PLACEHOLDER_TITLE } from '../layout/constants';
+import { META_ICON, cardParts, deadlineText, metaBelow, metaIcons, prioMark, timeText } from '../layout/measure';
 import { displayUrl, renderMarkdown } from '../lib/markdown';
-import { enterFinishes } from '../lib/enter';
+import { enterDoes } from '../lib/enter';
+import { comboOf, commandAt, keysOf, midWord } from '../lib/keys';
+import { useTips } from '../hooks/useKey';
 import { useStore } from '../store/store';
 import { TYPE_ICON } from './icons';
 
@@ -37,8 +39,6 @@ interface Props {
   flash?: boolean;
   /** 中等缩放：只剩一行标题 */
   compact?: boolean;
-  /** 刚删掉，正在淡出（只是个影子，不能点） */
-  leaving?: boolean;
   observe: (el: HTMLElement) => () => void;
 }
 
@@ -49,12 +49,13 @@ const stop = (e: React.PointerEvent) => e.button === 0 && e.stopPropagation();
 function Fold({ id, n, up }: { id: string; n: number; up: boolean }) {
   const folded = n > 0;
   const label = folded ? `展开 ${n} 个子项` : '折叠子项';
+  const tip = useTips();
   return (
     <span
       className={`fold${folded ? ' on' : ''}${up ? ' up' : ''}`}
       role="button"
       aria-label={label}
-      title={`${label}（Ctrl + ${folded ? '↓' : '↑'}）`}
+      title={tip(folded ? 'unfold' : 'fold', label)}
       onPointerDown={stop}
       onDoubleClick={(e) => e.stopPropagation()}
       onClick={() => useStore.getState().setCollapsed(id, !folded)}
@@ -64,23 +65,41 @@ function Fold({ id, n, up }: { id: string; n: number; up: boolean }) {
   );
 }
 
-/** 编辑框里按 ` 时记下光标位置：快填面板里再按一次 ` 就在这里插入一个真正的反引号 */
-export const caret = { pos: -1 };
+/** 编辑框里按 ` 时记下光标在哪个框、什么位置：快填面板里再按一次 ` 就在这里插入一个真正的反引号 */
+export const caret: { pos: number; note: boolean } = { pos: -1, note: false };
 
-function TitleEditor({ id, type }: { id: string; type: NodeType }) {
-  const text = useStore((s) => s.editText);
+/** 正在改的这张卡片上的两个输入框：正文、备注 */
+export const editorOf = (id: string, note = false) => document.querySelector<HTMLTextAreaElement>(`textarea[data-${note ? 'note' : 'editor'}="${CSS.escape(id)}"]`);
+
+function putCaret(el: HTMLTextAreaElement | null) {
+  el?.focus();
+  el?.setSelectionRange(el.value.length, el.value.length);
+}
+
+/** 这几件事边写边按也行，认的是现在的键 */
+const WHILE_WRITING = ['next', 'child', 'indent', 'outdent', 'note', 'attrs'] as const;
+function ownKey(e: KeyboardEvent): (typeof WHILE_WRITING)[number] | null {
+  const combo = comboOf(e);
+  const id = combo && midWord(combo) ? commandAt(useStore.getState().keys, combo, true) : null;
+  return WHILE_WRITING.find((k) => k === id) ?? null;
+}
+
+/** 正文、备注都用它：键是一样的，只有 Shift + 回车、上下键、退格不同 */
+function CardInput({ id, type, note = false }: { id: string; type: NodeType; note?: boolean }) {
+  const text = useStore((s) => (note ? (s.editNote ?? '') : s.editText));
+  /** 填属性用的还是 `：写字时按它就打开快填。换成别的键了，` 就是打一个 ` */
+  const tick = useStore((s) => keysOf(s.keys, 'attrs').includes('`'));
   const ref = useRef<HTMLTextAreaElement>(null);
   const lastCode = useRef('');
 
   useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
+    const st = useStore.getState();
     // 快填面板开着（比如改了日期，卡片换到别的日子又出现）时不抢面板的焦点
-    if (useStore.getState().quickId === id && document.activeElement?.closest('.quick')) return;
-    el.focus();
+    if (st.quickId === id && document.activeElement?.closest('.attrs')) return;
     // 改已有的内容时光标放到最后
-    el.setSelectionRange(el.value.length, el.value.length);
-  }, [id]);
+    if (st.noteFirst === note) putCaret(ref.current);
+    if (st.noteFirst && note) useStore.setState({ noteFirst: false });
+  }, [id, note]);
 
   // 高度跟着内容走；卡片变宽变窄时折行会变，也要重新量
   const fit = () => {
@@ -105,23 +124,27 @@ function TitleEditor({ id, type }: { id: string; type: NodeType }) {
 
   const openQuick = () => {
     caret.pos = ref.current?.selectionStart ?? -1;
+    caret.note = note;
     useStore.getState().openQuick(id);
+  };
+  const toNote = () => {
+    if (useStore.getState().editNote === null) useStore.getState().openNote();
+    else putCaret(editorOf(id, true));
   };
 
   return (
     <textarea
       ref={ref}
-      className="title-input"
-      data-editor={id}
+      className={note ? 'note-edit' : 'title-input'}
+      {...(note ? { 'data-note': id } : { 'data-editor': id })}
       value={text}
       rows={1}
-      placeholder={editHint(type)}
+      placeholder={note ? NOTE_HINT : EDIT_HINT}
       spellCheck={false}
       onChange={(e) => {
         let v = e.target.value;
-        const prev = useStore.getState().editText;
         // 中文输入法下按 ` 会直接打出「·」：认出来就当成打开快填
-        if (lastCode.current === 'Backquote' && v.length === prev.length + 1) {
+        if (tick && lastCode.current === 'Backquote' && v.length === text.length + 1) {
           const at = e.target.selectionStart - 1;
           if (v[at] === '`' || v[at] === '·') {
             lastCode.current = '';
@@ -129,29 +152,45 @@ function TitleEditor({ id, type }: { id: string; type: NodeType }) {
             return;
           }
         }
+        const st = useStore.getState();
+        if (note) return st.setEditNote(v);
         if (type === 'shopping') v = v.replace(/\n/g, ' ');
         if (type === 'event') v = v.split('\n').slice(0, 2).join('\n');
-        useStore.getState().setEditText(v);
+        st.setEditText(v);
       }}
       onKeyDown={(e) => {
         e.stopPropagation();
         lastCode.current = e.code;
         if (e.nativeEvent.isComposing) return;
-        if (e.code === 'Backquote' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+        const st = useStore.getState();
+        const el = e.currentTarget;
+        // 只有一行（没折行、没换行）时，上下键在正文、备注之间走
+        const single = el.scrollHeight < parseFloat(getComputedStyle(el).lineHeight) * 1.6;
+        const at = el.selectionStart === el.selectionEnd ? el.selectionStart : -1;
+        const inQuick = e.key === 'Tab' && st.quickId === id;
+        const own = inQuick ? null : ownKey(e.nativeEvent);
+        if (own) {
+          e.preventDefault();
+          if (e.repeat) return;
+          // 先存好这一条，再接着新建：手不用离开键盘
+          if (own === 'next') st.createSibling(id);
+          else if (own === 'child') st.createChild(id);
+          else if (own === 'indent') st.indent(id);
+          else if (own === 'outdent') st.outdent(id);
+          else if (own === 'attrs') openQuick();
+          else toNote();
+        } else if (tick && e.code === 'Backquote' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
           e.preventDefault();
           openQuick();
         } else if (e.key === 'Enter') {
-          const st = useStore.getState();
+          const does = note && e.shiftKey ? 'newline' : enterDoes(type, e.shiftKey);
           if (e.repeat && !e.shiftKey) {
             // 按住不放：别反复保存又打开
             e.preventDefault();
-          } else if (e.altKey || e.ctrlKey || e.metaKey) {
-            // 和选中时一样：保存这一条，接着新建同级 / 子项，手不用离开键盘
+          } else if (does === 'note') {
             e.preventDefault();
-            if (e.altKey) st.createSibling(id);
-            else st.createChild(id);
-          } else if (enterFinishes(type, e.shiftKey, text)) {
-            // 回车就是保存，Shift + 回车换行（所有类型一样）
+            toNote();
+          } else if (does === 'save') {
             e.preventDefault();
             st.closeQuick();
             st.commitEdit();
@@ -159,20 +198,26 @@ function TitleEditor({ id, type }: { id: string; type: NodeType }) {
         } else if (e.key === 'Escape') {
           // 不按回车也保存：Esc 一样是结束编辑
           e.preventDefault();
-          useStore.getState().closeQuick();
-          useStore.getState().commitEdit();
+          st.closeQuick();
+          st.commitEdit();
         } else if (e.key === 'Tab') {
-          // 快填开着：Tab 进快填面板；没开：和选中时一样，变成上一个同级的子项（Shift + Tab 升一级），接着打字
+          // 快填开着：进快填面板。没开、缩进也换成了别的键：别让它跳到顶栏的按钮上
           e.preventDefault();
-          const st = useStore.getState();
-          if (st.quickId === id) document.querySelector<HTMLElement>('.quick [data-field]')?.focus();
-          else if (e.shiftKey) st.outdent(id);
-          else st.indent(id);
+          if (inQuick) document.querySelector<HTMLElement>('.attrs:not([data-out]) [data-field]')?.focus();
+        } else if (!note && e.key === 'ArrowDown' && st.editNote !== null && at >= 0 && (single || at === text.length)) {
+          e.preventDefault();
+          toNote();
+        } else if (note && ((e.key === 'ArrowUp' && at >= 0 && (single || at === 0)) || (e.key === 'Backspace' && !text))) {
+          // 空着的备注再按退格：收掉这一行
+          e.preventDefault();
+          putCaret(editorOf(id));
+          st.closeNote();
         }
       }}
       onBlur={(e) => {
-        // 焦点去了快填面板就还在编辑
-        if ((e.relatedTarget as HTMLElement | null)?.closest('.quick')) return;
+        // 焦点去了快填面板、这张卡片上的另一个框：还在编辑
+        const to = e.relatedTarget as HTMLElement | null;
+        if (to?.closest('.attrs') || to?.dataset.editor === id || to?.dataset.note === id) return;
         // 只收自己的：接着新建下一条时，这时在编辑的已经是新的那个了
         const st = useStore.getState();
         if (st.quickId === id) st.closeQuick();
@@ -180,6 +225,11 @@ function TitleEditor({ id, type }: { id: string; type: NodeType }) {
       }}
     />
   );
+}
+
+function NoteEditor({ id, type }: { id: string; type: NodeType }) {
+  const open = useStore((s) => s.editingId === id && s.editNote !== null);
+  return open ? <CardInput id={id} type={type} note /> : null;
 }
 
 function Meta({ node, today, progress, className }: { node: LNode; today: string; progress: string | null; className: string }) {
@@ -246,6 +296,7 @@ const CardBody = memo(function CardBody({ node, today, progress, crumb, editing 
       {below && <Meta node={node} today={today} progress={progress} className="meta below" />}
     </>
   );
+  const note = p.note && <div className="small note">{p.note}</div>;
   return (
     <div className="whole">
       {hasCheck(node) && (
@@ -266,13 +317,18 @@ const CardBody = memo(function CardBody({ node, today, progress, crumb, editing 
         {editing ? (
           <>
             <div className="head-row">
-              <TitleEditor id={node.id} type={node.type} />
+              {prioMark(node) && <span className={`prio p${node.priority}`}>{prioMark(node)}</span>}
+              <CardInput id={node.id} type={node.type} />
               {p.markdown === null && meta}
             </div>
+            <NoteEditor id={node.id} type={node.type} />
             {p.markdown === null && attrs}
           </>
         ) : p.markdown !== null ? (
-          <MarkdownBody src={p.markdown} crumb={crumb} />
+          <>
+            <MarkdownBody src={p.markdown} crumb={crumb} />
+            {note}
+          </>
         ) : (
           <>
             <div className="head-row">
@@ -288,6 +344,7 @@ const CardBody = memo(function CardBody({ node, today, progress, crumb, editing 
                 {line || ' '}
               </div>
             ))}
+            {note}
             {attrs}
           </>
         )}
@@ -321,12 +378,9 @@ export const NodeCard = memo(function NodeCard({
   peek,
   flash,
   compact,
-  leaving,
   observe,
 }: Props) {
   const refCb = useCallback((el: HTMLDivElement | null) => (el ? observe(el) : undefined), [observe]);
-  // 刚建出来的节点淡入
-  const fresh = useRef(Date.now() - node.createdAt < 1500).current;
   const done = hasCheck(node) && node.status === 'done';
   // 缩小到只剩标题：完整内容不拆掉，只是藏起来，放大回来时不用重新建（几十张卡片一起重建会顿一下）。
   // 一上来就只剩标题的（从概览放大回来）先不建，等真要用了再建
@@ -348,8 +402,6 @@ export const NodeCard = memo(function NodeCard({
     dimmed && 'dimmed',
     peek && 'peek',
     flash && 'flash',
-    fresh && !leaving && 'enter',
-    leaving && 'leaving',
     editing && 'editing',
     modTarget && !brief && 'mod-target',
   ]
@@ -365,7 +417,7 @@ export const NodeCard = memo(function NodeCard({
         </span>
       )}
       {opened.current && <CardBody node={node} today={today} progress={progress} crumb={crumb} editing={editing} />}
-      {fold !== null && !leaving && <Fold id={node.id} n={fold} up={up} />}
+      {fold !== null && <Fold id={node.id} n={fold} up={up} />}
     </div>
   );
 });

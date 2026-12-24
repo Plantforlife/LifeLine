@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { lerpView, rasterScale, rebase, samePlace, seen, viewGap, zoomAround, type View } from './camera';
+import { lerpView, rasterScale, rebase, samePlace, seen, stayPut, viewGap, zoomAround, type View } from './camera';
+import { addDays } from '../lib/dates';
 import { computeLayout } from './layout';
 import { computeOverview, overviewAsLayout } from './overview';
 import { map, n, TODAY } from '../test/helpers';
@@ -112,5 +113,82 @@ describe('换排版时指针下的东西不动', () => {
     const only = computeLayout(map(n('a')), { today: TODAY, showProgress: true });
     const p = full.boxes.get('p')!;
     expect(samePlace(full, only, { x: p.x, y: p.y })).toEqual({ x: p.x, y: p.y });
+  });
+});
+
+describe('别处改的换上来，眼前的东西留在原处', () => {
+  const W = 1000;
+  const H = 700;
+  /** 前后各三十天，正负 3 那两天空着；编号就是离今天几天 */
+  const base = Array.from({ length: 61 }, (_, i) => i - 30)
+    .filter((k) => Math.abs(k) !== 3)
+    .map((k) => n(`d${k}`, { date: addDays(TODAY, k), title: `离今天 ${k} 天` }));
+  const lay = (list: ReturnType<typeof n>[]) => computeLayout(map(...list), { today: TODAY, showProgress: true });
+  const from = lay(base);
+  /** 把某一天放在视口中间 */
+  const at = (k: number, zoom = 1, y = 0): View => {
+    const d = from.dayByDate.get(addDays(TODAY, k))!;
+    return { zoom, panX: W / 2 - (d.x + d.w / 2) * zoom, panY: H / 2 - y * zoom };
+  };
+  /** 一张卡片换之前、换之后各在屏幕哪里 */
+  const seenAt = (id: string, v: View, to: ReturnType<typeof lay>, hold: string | null = null) => {
+    const d = stayPut(from, to, v, W, H, hold);
+    const w = rebase(v, { x: d.x, y: d.y });
+    const [a, b] = [from.boxes.get(id)!, to.boxes.get(id)!];
+    return [a.x * v.zoom + v.panX, a.y * v.zoom + v.panY, b.x * w.zoom + w.panX, b.y * w.zoom + w.panY];
+  };
+
+  it('看着远处，中间多了、长了、没了：看着的那天没动', () => {
+    const wide = '在别处改得很长很长很长很长很长很长很长很长';
+    for (const zoom of [0.5, 1, 1.7])
+      for (const [to, look] of [
+        [lay([...base, n('new', { date: addDays(TODAY, 3), title: '多出来的一天' })]), 25],
+        [lay(base.map((x) => (x.id === 'd5' ? { ...x, title: wide } : x))), 25],
+        [lay(base.filter((x) => x.id !== 'd4')), 25],
+        [lay([...base, n('new', { date: addDays(TODAY, -3), title: '多出来的一天' })]), -25],
+        [lay(base.filter((x) => x.id !== 'd-4')), -25],
+      ] as const) {
+        const id = `d${look}`;
+        const [x0, y0, x1, y1] = seenAt(id, at(look, zoom), to);
+        expect(Math.abs(from.boxes.get(id)!.x - to.boxes.get(id)!.x)).toBeGreaterThan(20);
+        expect(x1).toBeCloseTo(x0);
+        expect(y1).toBeCloseTo(y0);
+      }
+  });
+
+  it('看得见今天：今天不动', () => {
+    const to = lay([...base, n('new', { date: addDays(TODAY, 3), title: '多出来的一天' })]);
+    expect(stayPut(from, to, at(2), W, H, null)).toEqual({ x: 0, y: 0 });
+  });
+
+  it('看着的那天正好没了：旁边那天不动', () => {
+    const to = lay(base.filter((x) => x.id !== 'd25' && x.id !== 'd4'));
+    const near = [seenAt('d24', at(25), to), seenAt('d26', at(25), to)];
+    expect(near.some(([a, , b]) => Math.abs(a - b) < 0.01)).toBe(true);
+  });
+
+  it('正在写的那张不动，哪怕它被挪到了别的日子', () => {
+    const to = lay(base.map((x) => (x.id === 'd25' ? { ...x, date: addDays(TODAY, 22) } : x)).concat(n('new', { date: addDays(TODAY, 3), title: '多出来的一天' })));
+    const [x0, y0, x1, y1] = seenAt('d25', at(25), to, 'd25');
+    expect(x1).toBeCloseTo(x0);
+    expect(y1).toBeCloseTo(y0);
+    // 正在写的不在眼前：按眼前的算
+    expect(stayPut(from, to, at(-25), W, H, 'd25')).toEqual(stayPut(from, to, at(-25), W, H, null));
+  });
+
+  it('看得见主干就不上下挪；滚远了，眼前的卡片不跳', () => {
+    const many = Array.from({ length: 30 }, (_, i) => n('m' + i, { date: '2026-12-20', title: '第 ' + i + ' 件', order: i + 1 }));
+    const before = lay(many);
+    const after = lay([n('top', { date: '2026-12-20', title: '最上面多了一件', order: 0 }), ...many]);
+    const b = before.boxes.get('m20')!;
+    const near: View = { zoom: 1, panX: W / 2 - b.x, panY: H / 2 - 200 };
+    expect(stayPut(before, after, near, W, H, null).y).toBe(0);
+    const far: View = { zoom: 1, panX: W / 2 - b.x, panY: H / 2 - b.y };
+    expect(stayPut(before, after, far, W, H, null).y).toBeCloseTo(after.boxes.get('m20')!.y - b.y);
+    expect(after.boxes.get('m20')!.y).toBeGreaterThan(b.y + 20);
+  });
+
+  it('眼前什么都没有：不动', () => {
+    expect(stayPut(from, lay(base.slice(0, 9)), { zoom: 1, panX: -90_000, panY: 0 }, W, H, null)).toEqual({ x: 0, y: 0 });
   });
 });

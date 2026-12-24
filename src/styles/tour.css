@@ -1,0 +1,554 @@
+/* 新手教程（components/tour）：铺满整个窗口。底下是真的画布，盖一层压暗，只露出要动手的那一块。
+   位置都由 light.ts 一帧一帧地摆，这里只管样子和淡入淡出 */
+
+.tour {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* 位置靠 translate 摆的 */
+.tour > :is(.tour-ring, .tour-tip, .tour-hand, .tour-rip, .tour-lift, .tour-way) {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+/* 原来的顶栏让给教程的；没教到未定，它先不出来 */
+:root[data-tour] .topbar {
+  visibility: hidden;
+}
+
+:root[data-tour="bare"] .docked {
+  visibility: hidden;
+}
+
+/* 「点日期这一行」：点在这一行哪里都是进去写，不会点到换年份的箭头 */
+:root[data-tour] .attrs .year-step {
+  display: none;
+}
+
+/* ── 压暗的那一层 ── */
+
+.tour-veil {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.7;
+  transition: opacity 360ms var(--ease);
+  animation: fade-in 260ms var(--ease);
+}
+
+.tour-veil path {
+  fill: var(--deep);
+  fill-rule: evenodd;
+  pointer-events: fill;
+  transition: fill 260ms var(--ease);
+}
+
+.tour:is([data-stage="hello"], [data-stage="bye"]) .tour-veil {
+  opacity: 1;
+}
+
+.tour[data-act="place"] .tour-veil {
+  opacity: 0.56;
+}
+
+/* 走来走去的时候、手里正拖着的时候：都亮着 */
+.tour:is([data-act="go"], [data-act="home"], [data-held]) .tour-veil {
+  opacity: 0;
+}
+
+.tour:is([data-act="go"], [data-act="home"]) .tour-veil path {
+  pointer-events: none;
+}
+
+/* 换回自己的：先整个盖住，换好了再散开 */
+.tour[data-stage="out"] .tour-veil {
+  opacity: 1;
+  transition-duration: 220ms;
+}
+
+.tour:is([data-stage="out"], [data-stage="gone"]) .tour-veil path {
+  fill: var(--page);
+}
+
+.tour[data-stage="gone"] {
+  opacity: 0;
+  transition: opacity 320ms var(--ease);
+}
+
+/* ── 光圈：标志上那颗圆环 ── */
+
+.tour-ring {
+  border: 2px solid var(--accent);
+  transition: opacity 220ms var(--ease), border-width 360ms var(--ease);
+}
+
+.tour-ring[data-off] {
+  opacity: 0;
+}
+
+.tour:is([data-stage="hello"], [data-stage="bye"]) .tour-ring {
+  border-width: 4px;
+}
+
+.tour:is([data-stage="out"], [data-stage="gone"]) .tour-ring {
+  opacity: 0;
+}
+
+/* ── 说明 ── */
+
+.tour-tip {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  width: max-content;
+  max-width: min(420px, calc(100vw - 32px));
+  padding: 14px 20px 12px;
+  background: var(--card-top);
+  border-radius: 16px;
+  box-shadow: inset 0 0 0 1px var(--hairline-2), inset 0 1px 0 var(--highlight), var(--shadow-pop);
+  pointer-events: auto;
+  transition: opacity 220ms var(--ease);
+}
+
+.tour-tip[data-off] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.tour-text {
+  animation: tour-in 360ms var(--ease);
+}
+
+@keyframes tour-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.tour-say {
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 32px;
+  letter-spacing: -0.01em;
+}
+
+.tour-more {
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--text-2);
+}
+
+.tour-tip .link-btn {
+  height: 28px;
+  margin-left: -8px;
+}
+
+.tour-ok {
+  margin-right: 8px;
+  color: var(--accent);
+  vertical-align: -3px;
+  animation: check-pop 260ms var(--ease);
+}
+
+/* 大键帽：按给人看，真按下去就亮 */
+.tour-key {
+  justify-content: center;
+  min-width: 30px;
+  height: 28px;
+  margin: 0 4px;
+  padding: 0 9px;
+  font-size: 14px;
+  color: var(--text);
+  border-radius: 7px;
+  vertical-align: 2px;
+  transition: background-color 120ms var(--ease), color 120ms var(--ease), transform 120ms var(--ease);
+  animation: tour-tap 2.6s var(--ease) 900ms infinite;
+}
+
+.tour-key[data-hold] {
+  animation-name: tour-hold;
+}
+
+.tour-key[data-down] {
+  color: var(--on-accent);
+  background: var(--accent);
+  transform: translateY(1px);
+  animation: none;
+}
+
+@keyframes tour-tap {
+  0%,
+  12%,
+  30%,
+  100% {
+    color: var(--text);
+    background: var(--raised-2);
+    transform: none;
+  }
+  16%,
+  22% {
+    color: var(--on-accent);
+    background: var(--accent);
+    transform: translateY(1px);
+  }
+}
+
+@keyframes tour-hold {
+  0%,
+  10%,
+  78%,
+  100% {
+    color: var(--text);
+    background: var(--raised-2);
+    transform: none;
+  }
+  16%,
+  70% {
+    color: var(--on-accent);
+    background: var(--accent);
+    transform: translateY(1px);
+  }
+}
+
+/* ── 演示：一只手，点下去的一圈，手里拿着的那张 ── */
+
+.tour-hand {
+  width: 24px;
+  height: 35px;
+  opacity: 0;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.4));
+}
+
+.tour-hand path {
+  fill: #fff;
+  stroke: #1b1b1d;
+  stroke-width: 1.1;
+  stroke-linejoin: round;
+  transform-origin: 1.5px 1.5px;
+  transition: transform 120ms var(--ease);
+}
+
+.tour-hand[data-down] path {
+  transform: scale(0.86);
+}
+
+.tour-rip {
+  width: 40px;
+  height: 40px;
+  margin: -17px 0 0 -17px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  opacity: 0;
+}
+
+.tour-lift {
+  padding: 8px 12px;
+  font-size: 13px;
+  line-height: 20px;
+  white-space: nowrap;
+  background: var(--card-top);
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--accent-ring), var(--shadow-lift);
+  opacity: 0;
+}
+
+/* ── 要找的在那一边 ── */
+
+.tour-way {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  padding: 0 20px;
+  font-size: 16px;
+  font-weight: 500;
+  opacity: 0;
+  transition: opacity 220ms var(--ease);
+}
+
+.tour-way[data-side] {
+  opacity: 1;
+}
+
+.tour-way[data-side="right"] {
+  justify-content: flex-end;
+}
+
+.tour-way svg {
+  color: var(--accent);
+  animation: tour-point 1.2s var(--ease) infinite alternate;
+}
+
+.tour-way[data-side="left"] svg {
+  animation-direction: alternate-reverse;
+}
+
+@keyframes tour-point {
+  from {
+    transform: translateX(-3px);
+  }
+  to {
+    transform: translateX(3px);
+  }
+}
+
+/* ── 未定能放的地方 ── */
+
+.tour-spots {
+  position: absolute;
+  inset: 44px 0 0;
+  animation: fade-in 320ms var(--ease);
+}
+
+.tour-spot {
+  --w: 136px;
+  --h: 72px;
+  position: absolute;
+  top: calc(16px + var(--y) * (100% - 32px - var(--h)));
+  left: calc(16px + var(--x) * (100% - 32px - var(--w)));
+  width: var(--w);
+  height: var(--h);
+  font-size: 14px;
+  color: var(--text-2);
+  background: var(--card);
+  border: 1.5px dashed var(--joint);
+  border-radius: 14px;
+  pointer-events: auto;
+  transition: color 150ms var(--ease), background-color 150ms var(--ease), border-color 150ms var(--ease), opacity 200ms var(--ease);
+}
+
+.tour-spot:is(:hover, :focus-visible) {
+  color: var(--text);
+  background: var(--raised);
+  border-color: var(--accent);
+  outline: 0;
+}
+
+/* 未定就在这里 */
+.tour-spot[aria-pressed="true"] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ── 开场和收尾 ── */
+
+.tour-hall {
+  position: absolute;
+  /* 主干那一条线：画布的正中 */
+  top: calc(50% + 22px);
+  right: 0;
+  left: 0;
+}
+
+.tour-hall[data-out] {
+  animation: fade-out 140ms var(--ease) forwards;
+}
+
+.tour-line {
+  position: absolute;
+  top: -1px;
+  width: calc(50% - 22px);
+  height: 2px;
+  background: var(--text-3);
+  transform-origin: 100% 0;
+  animation: tour-stretch 900ms var(--ease) 240ms backwards;
+}
+
+.tour-line + .tour-line {
+  right: 0;
+  transform-origin: 0 0;
+}
+
+@keyframes tour-stretch {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+.tour-hall h1 {
+  position: absolute;
+  bottom: 56px;
+  width: 100%;
+  margin: 0;
+  font-size: 32px;
+  font-weight: 500;
+  line-height: 40px;
+  text-align: center;
+  letter-spacing: -0.01em;
+  animation: tour-in 420ms var(--ease) 320ms backwards;
+}
+
+.tour-below {
+  position: absolute;
+  top: 52px;
+  display: grid;
+  justify-items: center;
+  gap: 24px;
+  width: 100%;
+  animation: tour-in 420ms var(--ease) 420ms backwards;
+}
+
+.tour-below p {
+  margin: 0;
+  padding: 0 24px;
+  font-size: 15px;
+  line-height: 24px;
+  color: var(--text-2);
+  text-align: center;
+}
+
+.tour-go {
+  display: flex;
+  gap: 8px;
+}
+
+.tour-go .btn {
+  height: 40px;
+  padding: 0 24px;
+  font-size: 14px;
+  border-radius: 10px;
+  pointer-events: auto;
+}
+
+.tour-go .btn.quiet {
+  padding: 0 16px;
+  color: var(--text-2);
+  background: none;
+  box-shadow: none;
+}
+
+.tour-go .btn.quiet:hover {
+  color: var(--text);
+  background: var(--raised);
+}
+
+/* ── 顶上那一条：和原来的顶栏一样高、一个地方 ── */
+
+.tour-bar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  height: 44px;
+  padding-left: 16px;
+  background: var(--deep);
+  box-shadow: inset 0 -1px 0 var(--hairline);
+  pointer-events: auto;
+}
+
+.tour-quit {
+  height: 32px;
+  margin-right: 8px;
+  padding: 0 12px;
+  font-size: 13px;
+  border-radius: 8px;
+}
+
+.tour:not([data-stage="work"]) .tour-quit {
+  visibility: hidden;
+}
+
+/* 一根线上几颗节点 */
+.tour-track {
+  --gap: 44px;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: calc(var(--n) * var(--gap));
+  height: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  translate: -50%;
+  pointer-events: none;
+  transition: opacity 320ms var(--ease);
+}
+
+.tour:is([data-stage="hello"], [data-stage="out"], [data-stage="gone"]) .tour-track {
+  opacity: 0;
+}
+
+.tour-track::before,
+.tour-track::after {
+  position: absolute;
+  top: -1px;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  content: "";
+  background: var(--raised-2);
+}
+
+.tour-track::after {
+  background: var(--text-3);
+  transform: scaleX(calc(var(--at) / var(--n)));
+  transform-origin: 0 0;
+  transition: transform 480ms var(--ease);
+}
+
+.tour-track li {
+  position: absolute;
+  z-index: 1;
+  top: -4px;
+  left: calc(var(--i) * var(--gap) - 4px);
+  width: 8px;
+  height: 8px;
+  background: var(--raised-2);
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px var(--deep);
+  transition: background-color 260ms var(--ease);
+}
+
+.tour-track li[data-done] {
+  background: var(--text-2);
+}
+
+.tour-track > i {
+  position: absolute;
+  z-index: 2;
+  top: -7px;
+  left: -7px;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  background: var(--deep);
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  transform: translateX(calc(var(--at) * var(--gap)));
+  transition: transform 480ms var(--ease), background-color 260ms var(--ease);
+}
+
+.tour-track > i[data-done] {
+  background: var(--accent);
+}
+
+/* ── 收掉、减少动画 ── */
+
+.tour:is([data-stage="out"], [data-stage="gone"]) :is(.tour-tip, .tour-spots, .tour-way) {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tour :is(.tour-text, .tour-hall h1, .tour-below, .tour-line, .tour-spots, .tour-veil) {
+    animation: fade-in 200ms ease-out !important;
+  }
+
+  .tour :is(.tour-key, .tour-way svg, .tour-ok) {
+    animation: none !important;
+  }
+
+  .tour :is(.tour-veil, .tour-ring, .tour-tip),
+  .tour[data-stage="gone"] {
+    transition: opacity 160ms ease-out !important;
+  }
+}

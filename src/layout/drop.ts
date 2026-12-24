@@ -92,7 +92,7 @@ function dropAmongChildren(
   const col = layout.dayByDate.get(pb.date)?.columns[pb.colIndex];
   const right = col ? col.x + col.w : pb.x + pb.w;
   return {
-    date: pb.date,
+    date: parent.date,
     parentId,
     col: root.col,
     side,
@@ -112,19 +112,21 @@ function dropInDay(
   allowDepth: boolean,
   exclude: Set<string>,
 ): DropTarget {
-  const side: Side = pointer.y >= 0 ? 'below' : 'above';
+  // 还没定日子的一栏：都在主干下方，也不能再分列
+  const loose = day.when !== undefined;
+  const side: Side = pointer.y >= 0 || loose ? 'below' : 'above';
   const dir = side === 'below' ? 1 : -1;
   const cols = day.columns;
-  const base = { date: day.date, parentId: null, side, depth: 0 };
+  const base = { date: loose ? null : day.date, parentId: null, side, depth: 0 };
   const sideTop = side === 'below' ? 0 : day.top;
   const sideBottom = side === 'below' ? day.bottom : 0;
 
   if (!cols.length) {
     return {
       ...base,
-      col: 0,
+      col: day.when ?? 0,
       order: 0,
-      newColumn: true,
+      newColumn: !loose,
       line: { x: day.x + L.FRAME_PAD_X, y: dir * (L.TRUNK_GAP - L.V_GAP / 2), w: day.w - L.FRAME_PAD_X * 2 },
       colLine: null,
     };
@@ -132,7 +134,7 @@ function dropInDay(
 
   const first = cols[0];
   const last = cols[cols.length - 1];
-  if (pointer.x > last.x + last.w + L.COL_GAP / 2) {
+  if (!loose && pointer.x > last.x + last.w + L.COL_GAP / 2) {
     return {
       ...base,
       col: last.value + 1,
@@ -142,7 +144,7 @@ function dropInDay(
       colLine: { x: last.x + last.w + L.COL_GAP / 2, top: sideTop, bottom: sideBottom },
     };
   }
-  if (pointer.x < first.x - L.COL_GAP / 2) {
+  if (!loose && pointer.x < first.x - L.COL_GAP / 2) {
     return {
       ...base,
       col: first.value - 1,

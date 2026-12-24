@@ -1,0 +1,416 @@
+/* 属性面板（components/attrs）：快填、从清单里点开、批量编辑都是这一块板 */
+
+.attrs {
+  position: absolute;
+  z-index: 30;
+  top: 0;
+  left: 0;
+  overflow: hidden auto;
+  background: var(--card);
+  border-radius: 12px;
+  box-shadow: inset 0 0 0 1px var(--hairline-2), inset 0 1px 0 var(--highlight), var(--shadow-pop);
+  animation: pop-in 180ms var(--ease);
+}
+
+.attrs-in {
+  padding: 8px;
+  outline: 0;
+}
+
+/* 同一块板换成了另一个节点：板滑过去，里面淡入 */
+.attrs-in.swap {
+  animation: fade-in 200ms var(--ease);
+}
+
+.q-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 6px 6px;
+  font-size: 12px;
+  line-height: 22px;
+  color: var(--text-2);
+}
+
+.q-keys {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.q-keys kbd {
+  height: 16px;
+  padding: 0 4px;
+  font-size: 10px;
+}
+
+/* 「…」和收起的箭头叠在一起，换的时候一个转走、一个转进来 */
+.q-dots svg {
+  grid-area: 1 / 1;
+  transition: opacity 160ms var(--ease), rotate 240ms var(--ease), scale 240ms var(--ease);
+}
+
+.q-dots[aria-expanded='false'] svg:last-child,
+.q-dots[aria-expanded='true'] svg:first-child {
+  opacity: 0;
+  rotate: 90deg;
+  scale: 0.6;
+}
+
+/* 正文：只有从清单里点开的才有，占着标题的位置 */
+.q-title {
+  flex: 1;
+  min-width: 0;
+  padding: 1px 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.q-note {
+  margin: -2px 6px 6px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--text-3);
+}
+
+/* 一行。停着的那一行有底色，换行时底色滑过去（hooks/useGlide.ts） */
+.q-line {
+  position: relative;
+}
+
+.q-line.active::before,
+.q-choice .on::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  content: '';
+  border-radius: 8px;
+  background: var(--raised);
+}
+
+.q-row {
+  display: grid;
+  grid-template-columns: 48px 1fr;
+  gap: 8px;
+  padding: 0 6px;
+}
+
+.batch .q-row {
+  grid-template-columns: 56px 1fr;
+}
+
+.q-row > label {
+  font-size: 12px;
+  line-height: 32px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+/* 批量编辑：属性名下面一行小字标「2/4」「多个值」 */
+.batch .q-row > label {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  height: 32px;
+  line-height: 15px;
+}
+
+.q-count {
+  font-size: 10px;
+  line-height: 13px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.q-ctl {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 32px;
+}
+
+.q-input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  outline: 0;
+  user-select: text;
+}
+
+.q-line.active .q-input {
+  background: var(--page);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+}
+
+.q-input::placeholder,
+.grow-box > textarea::placeholder {
+  color: var(--text-3);
+}
+
+/* 跟着字长高：后面垫一份一样的字撑着 */
+.grow-box {
+  display: grid;
+}
+
+.q-input.grow-box {
+  height: auto;
+  min-height: 26px;
+  margin: 3px 0;
+}
+
+.grow-box::after {
+  visibility: hidden;
+  content: attr(data-text);
+}
+
+.grow-box::after,
+.grow-box > textarea {
+  grid-area: 1 / 1;
+  min-width: 0;
+  padding: 0;
+  overflow: hidden;
+  font: inherit;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.q-input.grow-box::after,
+.q-input.grow-box > textarea {
+  padding: 4px 0;
+  line-height: 18px;
+}
+
+.grow-box > textarea {
+  width: 100%;
+  height: 100%;
+  color: inherit;
+  background: none;
+  border: 0;
+  outline: 0;
+  resize: none;
+  user-select: text;
+}
+
+.q-hint {
+  flex: none;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.q-hint.bad {
+  color: var(--danger);
+}
+
+/* 用鼠标挑：月历、时刻 */
+.q-pick {
+  flex: none;
+  margin: 0 -2px 0 -4px;
+}
+
+.q-pick:hover,
+.q-pick.on {
+  color: var(--text);
+  background: var(--raised-2);
+}
+
+/* 换一年：停在这一行、鼠标在这一行上才出来 */
+.year-step {
+  display: none;
+  flex: none;
+  align-items: center;
+  height: 20px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px var(--hairline-2);
+}
+
+.q-line:is(.active, :hover) .year-step {
+  display: flex;
+}
+
+.year-step button {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 20px;
+  padding: 0;
+  color: var(--text-3);
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  transition: color 120ms var(--ease), background-color 120ms var(--ease);
+}
+
+.year-step button:hover {
+  color: var(--text);
+  background: var(--raised-2);
+}
+
+.year-step button:active {
+  transform: scale(0.92);
+}
+
+/* 系统的时间框：只借它弹出来的那个列表 */
+.q-ctl > .behind {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 100%;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.q-cal {
+  padding: 2px 6px 8px;
+}
+
+.q-choice {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 0;
+  outline: 0;
+}
+
+.q-choice button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 12px;
+  color: var(--text-2);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  transition: color 140ms var(--ease);
+}
+
+.q-choice button:hover,
+.q-choice .on {
+  color: var(--text);
+}
+
+.q-choice .on::before {
+  background: var(--raised-2);
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px var(--hairline-2);
+}
+
+.q-choice button:has(.swatch) {
+  padding: 0 4px;
+}
+
+.q-choice .swatch {
+  width: 14px;
+  height: 14px;
+}
+
+/* 选中的外面已经有一块底色，圈细一点 */
+.q-choice .swatch.on {
+  box-shadow: 0 0 0 1.5px var(--raised-2), 0 0 0 2.5px var(--text-2);
+}
+
+.q-choice .q-hint {
+  margin-left: 6px;
+}
+
+.q-chip {
+  flex: none;
+  height: 22px;
+  font-size: 12px;
+}
+
+.q-ctl:has(.q-chip) {
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  padding: 3px 0;
+}
+
+.q-ctl:has(.q-chip) .q-input {
+  min-width: 100px;
+}
+
+/* 已经加上的链接：点字打开，点 × 去掉 */
+.q-link .q-link-open {
+  display: block;
+  width: auto;
+  max-width: 168px;
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.q-link .q-link-open:hover {
+  background: none;
+  text-decoration: underline;
+}
+
+/* 「…」点开以后，接在下面的几行 */
+.q-more {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--hairline);
+}
+
+.q-more .series {
+  padding: 4px 0 4px 8px;
+}
+
+.q-when {
+  flex: 1;
+  min-width: 0;
+  padding-left: 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+
+.q-none {
+  margin: 0;
+  padding: 4px 6px 4px 70px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.q-more .history {
+  margin: 0 6px 4px;
+}
+
+.q-foot {
+  display: flex;
+  justify-content: space-between;
+  min-height: 28px;
+  padding: 2px 0 0 62px;
+}
+
+.q-foot .danger:only-child {
+  margin-left: auto;
+}

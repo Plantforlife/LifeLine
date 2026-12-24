@@ -1,8 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useStore } from '../store/store';
+import { Pop } from './Pop';
+
+const back = () => useStore.getState().undo();
+const forth = () => useStore.getState().redo();
 
 /** 底部的提示条：一般 2.6 秒消失；带「撤销」「重做」的留 5 秒，鼠标停在上面时不消失 */
-export function Toast() {
+export function Toast({ undo = back, redo = forth }: { undo?: () => void; redo?: () => void }) {
   const toast = useStore((s) => s.toast);
   const [hover, setHover] = useState(false);
   /** 已经到时间收起的那一条 */
@@ -20,11 +24,12 @@ export function Toast() {
 
   if (!toast || gone === toast.key) return null;
   return (
-    <div
+    <Pop
       className={`toast${action ? ' has-action' : ''}`}
       key={toast.key}
       role="status"
-      onMouseEnter={() => setHover(true)}
+      // 手指点一下也会冒出一次「移进来」，却没有「移出去」：触屏上不算
+      onMouseEnter={() => matchMedia('(hover: hover)').matches && setHover(true)}
       onMouseLeave={() => setHover(false)}
     >
       <span className="toast-text">{toast.text}</span>
@@ -33,15 +38,11 @@ export function Toast() {
           className="toast-action"
           // 不抢焦点：点完了键盘快捷键照常用
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => {
-            const st = useStore.getState();
-            if (action === 'undo') st.undo();
-            else st.redo();
-          }}
+          onClick={action === 'undo' ? undo : redo}
         >
           {action === 'undo' ? '撤销' : '重做'}
         </button>
       )}
-    </div>
+    </Pop>
   );
 }

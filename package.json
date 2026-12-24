@@ -1,7 +1,7 @@
 {
   "name": "lifeline",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "一条横向的时间主干，每天在上下长出要记住的事",
   "license": "MIT",
   "homepage": "https://github.com/Plantforlife/LifeLine",
@@ -13,6 +13,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:web": "tsc && vite build web",
+    "build:web:demo": "tsc && vite build web --mode demo",
+    "serve": "node server/index.mjs",
     "preview": "vite preview",
     "tauri": "tauri",
     "test": "vitest run"

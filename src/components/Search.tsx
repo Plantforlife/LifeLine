@@ -2,11 +2,15 @@
 // ↑ ↓ 选（画布上描一圈，不在视口里就滑过去看一眼），回车跳过去并选中，Esc 关掉并回到原来的位置。
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Check, Link2, MapPin, Search as SearchIcon, Tag, X } from 'lucide-react';
+import { Check, Search as SearchIcon, X } from 'lucide-react';
 import { useStore } from '../store/store';
 import { refs } from '../store/refs';
-import { describeHit, hitDate, searchNodes, startIndex, type DetailKind, type Range } from '../lib/search';
+import { describeHit, hitWhen, searchNodes, startIndex, unsplit } from '../lib/search';
+import { DETAIL_ICON } from './icons';
+import { Marked } from './Marked';
+import { Pop } from './Pop';
 import { hasCheck, type LNode, type NodeMap } from '../model/types';
+import { useTips } from '../hooks/useKey';
 import { useToday } from '../hooks/useToday';
 import type { View } from '../store/store';
 
@@ -16,30 +20,6 @@ const noFocus = (e: React.MouseEvent) => e.preventDefault();
 const MAX_ROWS = 100;
 /** 结果太多时，停着的那条上面（更晚的）留几条 */
 const ABOVE = 20;
-
-const DETAIL_ICON: Record<Exclude<DetailKind, 'body'>, typeof Tag> = { tags: Tag, location: MapPin, link: Link2 };
-
-/**
- * 输入法还在拼的那一段，拼音中间的隔音符号、空格是输入法自己加的（有的写成 niu'nai，有的写成 niu nai）：
- * 去掉再找。不去的话，空格会把它拆成两个词。前面已经选好的字不动。
- */
-function unsplit(value: string, composing: string): string {
-  const at = composing ? value.lastIndexOf(composing) : -1;
-  return at < 0 ? value : value.slice(0, at) + composing.replace(/[\s'’]+/g, '') + value.slice(at + composing.length);
-}
-
-function Marked({ text, marks }: { text: string; marks: Range[] }) {
-  if (!marks.length) return <>{text}</>;
-  const out: React.ReactNode[] = [];
-  let at = 0;
-  for (const [a, b] of marks) {
-    if (a > at) out.push(text.slice(at, a));
-    out.push(<mark key={a}>{text.slice(a, b)}</mark>);
-    at = b;
-  }
-  if (at < text.length) out.push(text.slice(at));
-  return <>{out}</>;
-}
 
 function Hit({
   node,
@@ -63,10 +43,11 @@ function Hit({
   onPick: () => void;
   onHover: (e: React.MouseEvent) => void;
 }) {
-  const v = describeHit(node, nodes, query, loose);
+  const v = describeHit(node, nodes, query, loose, today);
   const checkable = hasCheck(node);
   const done = checkable && node.status === 'done';
-  const Icon = v.detailKind && v.detailKind !== 'body' ? DETAIL_ICON[v.detailKind] : null;
+  const Icon = v.detailKind && DETAIL_ICON[v.detailKind];
+  const date = hitWhen(node, nodes, today);
   return (
     <div
       ref={rowRef}
@@ -96,7 +77,7 @@ function Hit({
           </span>
         )}
       </span>
-      <span className="s-date">{hitDate(node.date, today)}</span>
+      <span className="s-date">{v.dateHit ? <mark>{date}</mark> : date}</span>
     </div>
   );
 }
@@ -108,7 +89,7 @@ function SearchPanel() {
   const today = useToday();
   const st = useStore.getState();
   const [text, setText] = useState(query);
-  const { ids, loose } = searchNodes(nodes, query);
+  const { ids, loose } = searchNodes(nodes, query, today);
   // 再打开时停在上次跳过去的那一条（按 ↓ 就是下一条）；换了词就停在离今天最近的一条
   const resume = useRef(st.searchLast);
   const start = useMemo(() => {
@@ -145,6 +126,8 @@ function SearchPanel() {
     const vw = window.innerWidth;
     const dx = r.left < 8 ? 8 - r.left : r.right > vw - 8 ? vw - 8 - r.right : 0;
     if (dx) el.style.marginLeft = `${dx}px`;
+    // 挪了以后还是从放大镜那里长出来
+    el.style.transformOrigin = `${el.offsetWidth / 2 - dx}px 0`;
   }, []);
 
   // 选中的底色从上一条滑到这一条；换了词就直接到位
@@ -188,7 +171,8 @@ function SearchPanel() {
     const s = useStore.getState();
     const shownId = s.setSearchPeek(id);
     const n = s.nodes[id];
-    if (!shownId || !n || n.date === null || s.mode !== 'timeline' || s.level === 'overview') return;
+    if (shownId && n?.date === null) return refs.board?.show(shownId, true);
+    if (!shownId || !n || s.mode !== 'timeline' || s.level === 'overview') return;
     const canvas = document.querySelector('.canvas')?.getBoundingClientRect();
     if (!canvas || !refs.layout?.boxes.get(shownId)) return;
     const cover = panelRef.current?.getBoundingClientRect();
@@ -248,13 +232,13 @@ function SearchPanel() {
 
   const q = query.trim();
   return (
-    <div className="search-pop" ref={panelRef} role="dialog" aria-label="搜索" onMouseDown={(e) => e.target !== inputRef.current && e.preventDefault()}>
+    <Pop className="search-pop" ref={panelRef} role="dialog" aria-label="搜索" onMouseDown={(e) => e.target !== inputRef.current && e.preventDefault()}>
       <div className="search-field">
         <SearchIcon size={16} strokeWidth={1.5} />
         <input
           ref={inputRef}
           value={text}
-          placeholder="搜正文、标签、地点、链接，可以打拼音"
+          placeholder="搜正文、备注、地点、时间、价格……"
           spellCheck={false}
           aria-label="搜索"
           role="combobox"
@@ -311,7 +295,10 @@ function SearchPanel() {
             <kbd>#</kbd> 只找标签
           </span>
           <span>
-            <kbd>mc</kbd> 首字母也行
+            <kbd>mc</kbd> 拼音、首字母也行
+          </span>
+          <span>
+            <kbd>12/25</kbd> <kbd>8pm</kbd> <kbd>¥12</kbd> 日期、时刻、价格
           </span>
           <span>空格隔开几个词都要有</span>
         </div>
@@ -345,20 +332,21 @@ function SearchPanel() {
           {ids.length > from + shown.length && <div className="search-more">更早的还有 {ids.length - from - shown.length} 条，多打几个字缩小范围</div>}
         </div>
       )}
-    </div>
+    </Pop>
   );
 }
 
 /** 顶栏的放大镜，搜索框从它下面长出来 */
 export function SearchButton() {
   const open = useStore((s) => s.searchOpen);
+  const tip = useTips();
   return (
     <div className="search-wrap">
       <button
         className={`tool search-btn${open ? ' on' : ''}`}
         onMouseDown={noFocus}
         onClick={() => (open ? useStore.getState().closeSearch() : useStore.getState().openSearch())}
-        title="搜索（Ctrl+F）"
+        title={tip('find')}
         aria-label="搜索"
       >
         <SearchIcon size={16} strokeWidth={1.5} />

@@ -1,7 +1,7 @@
 import type { Change, LNode, NodeMap } from './types';
 import { between, tooClose } from '../lib/order';
 
-const FIELDS: (keyof LNode)[] = [
+export const FIELDS: (keyof LNode)[] = [
   'title',
   'type',
   'status',
@@ -32,7 +32,7 @@ const FIELDS: (keyof LNode)[] = [
   'completedAt',
 ];
 
-function sameNode(a: LNode | null, b: LNode | null): boolean {
+export function sameNode(a: LNode | null, b: LNode | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
   return FIELDS.every((k) => a[k] === b[k]);

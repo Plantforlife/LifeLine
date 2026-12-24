@@ -7,8 +7,30 @@ import { WindowControls } from './TopBar';
 
 const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** 停在这里，要重新打开才接着用 */
+export function Notice({ title, text, error, again }: { title: string; text?: string; error?: string; again: string }) {
+  return (
+    <div className="fallback">
+      <div className="fallback-card" role="alert">
+        <div className="fallback-title">{title}</div>
+        {error && <p className="fallback-error">{error}</p>}
+        {text && <p className="fallback-text">{text}</p>}
+        <div className="dialog-actions">
+          <button className="btn primary" autoFocus onClick={() => location.reload()}>
+            {again}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 数据没读出来 */
+export const LoadError = ({ message }: { message: string }) =>
+  isTauri ? <DbError message={message} /> : <Notice title="数据没有打开" error={message} text="浏览器没让读存着的数据。服务器上的那份还在，重新打开一般就好了。" again="重新打开" />;
+
 /** 数据库没打开：说明原因，可以重试，换过位置的可以改回默认位置 */
-export function LoadError({ message }: { message: string }) {
+function DbError({ message }: { message: string }) {
   const [status, setStatus] = useState<DbStatus | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -58,6 +80,9 @@ export function LoadError({ message }: { message: string }) {
 interface BoundaryProps {
   /** 顶栏出错时要留一个能拖动、能关的窗口条 */
   bar?: boolean;
+  /** 出错了就不画，什么都不说 */
+  quiet?: boolean;
+  onError?: () => void;
   children: ReactNode;
 }
 
@@ -71,11 +96,13 @@ export class ErrorBoundary extends Component<BoundaryProps, { error: Error | nul
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('LifeLine 界面出错', error, info.componentStack);
+    this.props.onError?.();
   }
 
   render() {
     const { error } = this.state;
     if (!error) return this.props.children;
+    if (this.props.quiet) return null;
     if (this.props.bar) {
       return (
         <header className="topbar" data-tauri-drag-region>

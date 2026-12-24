@@ -1,0 +1,23 @@
+# 在这个文件夹里：docker compose up -d --build
+# 然后打开 http://这台机器的地址:8080，第一次会让你建账号
+services:
+  lifeline:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      TZ: Asia/Shanghai # 每天备份按这里的日子算
+    volumes:
+      # lifeline.db（数据）、auth.json（账号，密码只有摘要）、backups/（每天一份，留 30 份）
+      - data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+volumes:
+  data:

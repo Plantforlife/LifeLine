@@ -1,0 +1,10 @@
+# 只拿打网页、跑服务器用得着的
+*
+!package.json
+!package-lock.json
+!tsconfig*.json
+!src
+!web
+!server
+!scripts
+**/*.test.*

@@ -1,0 +1,5 @@
+/* 两套布局都还没装好时的底：和装好以后一个颜色，不闪一下白 */
+html {
+  color: var(--text-3);
+  background: var(--page);
+}

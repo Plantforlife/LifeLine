@@ -2,14 +2,19 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStore, type MenuState } from '../store/store';
+import { pasteIn, toSystem } from '../store/clipboard';
 import type { Layout } from '../layout/layout';
 import { computeDrop } from '../layout/drop';
-import { kids } from '../model/tree';
+import { kids, rootOf } from '../model/tree';
+import { WHENS, whenOf } from '../model/when';
 import { COLORS, COLOR_LABEL, TYPES, TYPE_LABEL, hasCheck, type ColorKey, type NodeType } from '../model/types';
 import { addDays, todayKey } from '../lib/dates';
 import { displayUrl } from '../lib/markdown';
 import { repo } from '../persist/repo';
 import { TYPE_ICON } from './icons';
+import { Kbd, Thumb } from './parts';
+import { Pop } from './Pop';
+import { useKeyText } from '../hooks/useKey';
 
 interface Item {
   label: string;
@@ -18,36 +23,18 @@ interface Item {
   run: () => void;
 }
 
-type Row = Item | 'sep' | 'colors' | 'types';
+type Row = Item | 'sep' | 'colors' | 'types' | 'whens';
 const isItem = (r: Row): r is Item => typeof r === 'object';
 
 const MENU_W = 232;
 /** 菜单里最多直接列几个链接 */
 const MAX_LINKS = 4;
 
-/** 菜单里的复制：自己的剪贴板 + 系统剪贴板（写系统剪贴板失败也不影响在程序里粘贴） */
-function copyToSystem(text: string) {
-  navigator.clipboard?.writeText(text).catch(() => {});
-}
-
-async function pasteFromMenu() {
-  const st = useStore.getState();
-  if (st.clipboard) {
-    st.paste(null);
-    return;
-  }
-  try {
-    const text = await navigator.clipboard.readText();
-    st.paste(text);
-  } catch {
-    st.showToast('读不到系统剪贴板，用 Ctrl+V 粘贴');
-  }
-}
-
-export function ContextMenu({ layout, size }: { layout: Layout; size: { w: number; h: number } }) {
+/** board：未定的小时间轴（没打开是 null） */
+export function ContextMenu({ layout, board, size }: { layout: Layout; board: Layout | null; size: { w: number; h: number } }) {
   const menu = useStore((s) => s.menu);
   if (!menu) return null;
-  return <Menu key={`${menu.x}|${menu.y}|${menu.nodeId}|${menu.links ?? ''}`} menu={menu} layout={layout} size={size} />;
+  return <Menu key={`${menu.x}|${menu.y}|${menu.nodeId}|${menu.links ?? ''}`} menu={menu} layout={(menu.board && board) || layout} size={size} />;
 }
 
 function Menu({ menu, layout, size }: { menu: MenuState; layout: Layout; size: { w: number; h: number } }) {
@@ -55,6 +42,7 @@ function Menu({ menu, layout, size }: { menu: MenuState; layout: Layout; size: {
   const selection = useStore((s) => s.selection);
   const mode = useStore((s) => s.mode);
   const clipboard = useStore((s) => s.clipboard);
+  const key = useKeyText();
   const ref = useRef<HTMLDivElement>(null);
   /** 停在第几项（只数能点的行）：鼠标移上去、按 ↑ ↓ 都算 */
   const [active, setActive] = useState(-1);
@@ -74,7 +62,7 @@ function Menu({ menu, layout, size }: { menu: MenuState; layout: Layout; size: {
     const many = targets.length > 1 ? ` ${targets.length} 项` : '';
     const checkable = targets.filter((t) => hasCheck(nodes[t]));
     const allDone = checkable.length > 0 && checkable.every((t) => nodes[t].status === 'done');
-    const finish: Item[] = checkable.length ? [{ label: allDone ? '取消完成' : `完成${many}`, hint: '空格', run: () => st.toggleDone(targets) }] : [];
+    const finish: Item[] = checkable.length ? [{ label: allDone ? '取消完成' : `完成${many}`, hint: key('done'), run: () => st.toggleDone(targets) }] : [];
     const links = targets.length === 1 ? linkRows().slice(0, MAX_LINKS) : [];
     const tomorrow = addDays(today, 1);
     const allOn = (d: string) => targets.every((t) => nodes[t].date === d);
@@ -84,62 +72,70 @@ function Menu({ menu, layout, size }: { menu: MenuState; layout: Layout; size: {
     if (!allOn(today)) dates.push({ label: `${verb}今天${many}`, run: () => st.moveToDate(targets, today) });
     if (!allOn(tomorrow)) dates.push({ label: `${verb}明天${many}`, run: () => st.moveToDate(targets, tomorrow) });
     if (mode === 'overdue') {
-      rows.push({ label: '属性…', hint: 'F2', run: () => st.openPopover(id) }, ...links, ...finish, 'sep', ...dates);
-      rows.push({ label: '选日期…', run: () => st.openPopover(id) }, 'sep');
+      rows.push({ label: '属性…', hint: key('edit'), run: () => st.openPopover(id) }, ...links, ...finish, 'sep', ...dates);
+      rows.push({ label: '选日期…', run: () => st.openPopover(id, null, 'date') }, 'sep');
       if (targets.length === 1) rows.push({ label: '在时间轴里看', run: () => st.locate(id) });
     } else {
-      const undated = node.date === null;
+      const loose = targets.every((t) => nodes[t].date === null);
+      // 在未定的清单里点的：那里没有地方打字，正文也在属性里改
+      const listed = loose && !menu.board;
       if (targets.length > 1) {
-        rows.push({ label: `批量编辑属性 ${targets.length} 项…`, hint: '`', run: () => st.openBatch(targets) });
+        rows.push({ label: `批量编辑属性 ${targets.length} 项…`, hint: key('attrs'), run: () => st.openBatch(targets) });
+      } else if (listed) {
+        rows.push({ label: '属性…', run: () => st.openPopover(id) });
       } else {
-        if (!undated) rows.push({ label: '编辑', hint: 'F2', run: () => st.startEdit(id) });
-        rows.push({ label: '属性…', hint: undated ? undefined : '`', run: () => (undated ? st.openPopover(id) : st.openQuick(id)) });
+        rows.push({ label: '编辑', hint: key('edit'), run: () => st.startEdit(id) });
+        rows.push({ label: node.note ? '改备注' : '加备注', hint: key('note'), run: () => st.startEdit(id, true) });
+        rows.push({ label: '属性…', hint: key('attrs'), run: () => st.openQuick(id) });
       }
-      rows.push(...links, ...finish, 'types', 'colors', 'sep', ...dates);
-      rows.push({ label: '选日期…', run: () => (targets.length > 1 ? st.openBatch(targets, 'date') : undated ? st.openPopover(id) : st.openQuick(id, 'date')) });
+      rows.push(...links, ...finish, 'types', 'colors', 'sep');
+      // 还没定日子的：先说大概什么时候，再是排到哪天
+      if (loose) rows.push('whens');
+      rows.push(...dates);
+      rows.push({ label: '选日期…', run: () => (targets.length > 1 ? st.openBatch(targets, 'date') : listed ? st.openPopover(id, null, 'date') : st.openQuick(id, 'date')) });
+      if (!loose) rows.push({ label: `移到未定${many}`, run: () => st.undateMany(targets) });
       rows.push(
         'sep',
         {
           label: `复制${many}`,
-          hint: 'Ctrl+C',
+          hint: key('copy'),
           run: () => {
             st.select(targets);
             const clip = st.copySelection();
-            if (clip) copyToSystem(clip.text);
+            if (clip) toSystem(clip.text);
           },
         },
         {
           label: `剪切${many}`,
-          hint: 'Ctrl+X',
+          hint: key('cut'),
           run: () => {
             st.select(targets);
             const clip = st.cutSelection();
-            if (clip) copyToSystem(clip.text);
+            if (clip) toSystem(clip.text);
           },
         },
       );
-      if (!undated) {
+      if (!listed) {
         rows.push(
           {
             label: '粘贴到后面',
-            hint: 'Ctrl+V',
+            hint: key('paste'),
             run: () => {
               st.select([id]);
-              pasteFromMenu();
+              void pasteIn();
             },
           },
           'sep',
-          { label: '新建同级', hint: 'Alt+Enter', run: () => st.createSibling(id) },
-          { label: '新建子项', hint: 'Ctrl+Enter', run: () => st.createChild(id) },
+          { label: '新建同级', hint: key('next'), run: () => st.createSibling(id) },
+          { label: '新建子项', hint: key('child'), run: () => st.createChild(id) },
         );
       }
       if (kids(nodes, id).length > 0) {
-        if (undated) rows.push('sep');
-        rows.push({ label: node.collapsed ? '展开子项' : '折叠子项', hint: undated ? undefined : `Ctrl+${node.collapsed ? '↓' : '↑'}`, run: () => st.setCollapsed(id, !node.collapsed) });
+        rows.push({ label: node.collapsed ? '展开子项' : '折叠子项', hint: key(node.collapsed ? 'unfold' : 'fold'), run: () => st.setCollapsed(id, !node.collapsed) });
       }
       rows.push('sep');
     }
-    rows.push({ label: `删除${many}`, hint: 'Delete', danger: true, run: () => st.deleteNodes(targets) });
+    rows.push({ label: `删除${many}`, hint: key('remove'), danger: true, run: () => st.deleteNodes(targets) });
   } else if (mode === 'overdue') {
     const all = [...layout.boxes.keys()];
     if (selection.length) rows.push({ label: `已选 ${selection.length} 项改到今天`, run: () => st.moveToDate(selection, today) });
@@ -152,19 +148,20 @@ function Menu({ menu, layout, size }: { menu: MenuState; layout: Layout; size: {
       'sep',
       {
         label: clipboard ? '粘贴' : '粘贴文字',
-        hint: 'Ctrl+V',
+        hint: key('paste'),
         run: () => {
           st.select([]);
-          pasteFromMenu();
+          void pasteIn((menu.board && spot()) || undefined);
         },
       },
-      { label: '回到今天', hint: 'Home', run: () => st.goToday() },
     );
+    if (!menu.board) rows.push({ label: '回到今天', hint: key('today'), run: () => st.goToday() });
   }
 
+  const spot = () => computeDrop(st.nodes, layout, { mode: 'create', sourceId: null, pointer: menu.world });
   /** 在点的地方新建；从类型那一行点的就直接是那个类型 */
   const create = (type?: NodeType) => {
-    const t = computeDrop(st.nodes, layout, { mode: 'create', sourceId: null, pointer: menu.world });
+    const t = spot();
     if (t) st.createAt(t, [], type ? { type } : {});
   };
   const pickColor = (c: ColorKey | null) => {
@@ -180,6 +177,7 @@ function Menu({ menu, layout, size }: { menu: MenuState; layout: Layout; size: {
   const same = <T,>(get: (id: string) => T): T | undefined => (targets.length && targets.every((t) => get(t) === get(targets[0])) ? get(targets[0]) : undefined);
   const type = same((t) => nodes[t].type);
   const color = same((t) => nodes[t].color);
+  const when = same((t) => whenOf(rootOf(nodes, t)));
 
   const items = rows.filter(isItem);
   const run = (it: Item) => {
@@ -228,7 +226,7 @@ function Menu({ menu, layout, size }: { menu: MenuState; layout: Layout; size: {
   const top = Math.max(8, Math.min(menu.y, size.h - height - 8));
 
   return (
-    <div
+    <Pop
       ref={ref}
       className="ctxmenu"
       data-no-canvas
@@ -243,6 +241,7 @@ function Menu({ menu, layout, size }: { menu: MenuState; layout: Layout; size: {
         if (it === 'types') {
           return (
             <div key="types" className="seg menu-types" role="radiogroup" aria-label={node ? '类型' : '在这里新建哪一种'}>
+              <Thumb n={TYPES.length} at={TYPES.findIndex((t) => t === type)} />
               {TYPES.map((t) => {
                 const Icon = TYPE_ICON[t];
                 return (
@@ -252,6 +251,26 @@ function Menu({ menu, layout, size }: { menu: MenuState; layout: Layout; size: {
                   </button>
                 );
               })}
+            </div>
+          );
+        }
+        if (it === 'whens') {
+          return (
+            <div key="whens" className="seg menu-types" role="radiogroup" aria-label="大概什么时候">
+              <Thumb n={WHENS.length} at={WHENS.findIndex((w) => w.col === when)} />
+              {WHENS.map((w) => (
+                <button
+                  key={w.col}
+                  className={when === w.col ? 'on' : undefined}
+                  title={`大概什么时候：${w.label}`}
+                  onClick={() => {
+                    st.closeMenu();
+                    st.setWhen(targets, w.col);
+                  }}
+                >
+                  {w.label}
+                </button>
+              ))}
             </div>
           );
         }
@@ -281,10 +300,10 @@ function Menu({ menu, layout, size }: { menu: MenuState; layout: Layout; size: {
             onClick={() => run(it)}
           >
             <span className="menu-text-line">{it.label}</span>
-            {it.hint && <kbd>{it.hint}</kbd>}
+            {it.hint && <Kbd>{it.hint}</Kbd>}
           </button>
         );
       })}
-    </div>
+    </Pop>
   );
 }

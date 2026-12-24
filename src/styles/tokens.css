@@ -51,6 +51,7 @@
   --hairline-2: rgba(237, 237, 237, 0.14);
   --highlight: rgba(255, 255, 255, 0.06);
   --hover-veil: rgba(255, 255, 255, 0.035);
+  --veil: rgba(0, 0, 0, 0.42);
 
   --trunk: #2f2f33;
   --link: #3a3a3e;
@@ -61,9 +62,10 @@
   --check: #6b6b71;
   --check-done: #8f8f95;
 
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.45), 0 6px 16px -8px rgba(0, 0, 0, 0.55);
-  --shadow-lift: 0 2px 4px rgba(0, 0, 0, 0.4), 0 16px 32px -12px rgba(0, 0, 0, 0.7);
-  --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.4), 0 20px 48px -16px rgba(0, 0, 0, 0.75);
+  /* 影子都要小：底色这么深，大片模糊只剩五六级灰，会看到一圈圈的台阶。浮起来的靠一圈深色描边和底下切开 */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.45), 0 4px 8px -4px rgba(0, 0, 0, 0.5);
+  --shadow-lift: 0 0 0 1px rgba(0, 0, 0, 0.4), 0 2px 4px rgba(0, 0, 0, 0.35), 0 8px 14px -4px rgba(0, 0, 0, 0.55);
+  --shadow-pop: 0 0 0 1px rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.35), 0 4px 10px -2px rgba(0, 0, 0, 0.5);
 }
 
 /* ── 浅色 ─────────────────────────────── */
@@ -101,6 +103,7 @@
   --hairline-2: rgba(23, 23, 23, 0.16);
   --highlight: rgba(255, 255, 255, 0.9);
   --hover-veil: rgba(23, 23, 23, 0.025);
+  --veil: rgba(23, 23, 23, 0.2);
 
   --trunk: #d2d2d6;
   --link: #cfcfd4;
@@ -111,9 +114,9 @@
   --check: #a3a3a8;
   --check-done: #8a8a90;
 
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 12px -6px rgba(0, 0, 0, 0.1);
-  --shadow-lift: 0 2px 4px rgba(0, 0, 0, 0.06), 0 16px 32px -12px rgba(0, 0, 0, 0.18);
-  --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.06), 0 20px 48px -16px rgba(0, 0, 0, 0.2);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 8px -4px rgba(0, 0, 0, 0.1);
+  --shadow-lift: 0 0 0 1px rgba(0, 0, 0, 0.03), 0 2px 4px rgba(0, 0, 0, 0.06), 0 8px 14px -4px rgba(0, 0, 0, 0.14);
+  --shadow-pop: 0 0 0 1px rgba(0, 0, 0, 0.03), 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 10px -2px rgba(0, 0, 0, 0.12);
 }
 
 /* 跟随系统：系统是浅色时用浅色 */
@@ -135,13 +138,6 @@
     --c-blue: #3b73e0;
     --c-purple: #8a5bd9;
 
-  --c-red: #e0474c;
-  --c-orange: #e5832a;
-  --c-yellow: #c99a0b;
-  --c-green: #2f9e6a;
-  --c-cyan: #1f98ba;
-  --c-blue: #3b73e0;
-  --c-purple: #8a5bd9;
     --deep: #fafafa;
     --page: #f2f2f3;
     --card: #ffffff;
@@ -156,6 +152,7 @@
     --hairline-2: rgba(23, 23, 23, 0.16);
     --highlight: rgba(255, 255, 255, 0.9);
     --hover-veil: rgba(23, 23, 23, 0.025);
+    --veil: rgba(23, 23, 23, 0.2);
     --trunk: #d2d2d6;
     --link: #cfcfd4;
     --joint: #a8a8ae;
@@ -163,8 +160,8 @@
     --frame-fill: rgba(23, 23, 23, 0.012);
     --check: #a3a3a8;
     --check-done: #8a8a90;
-    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 12px -6px rgba(0, 0, 0, 0.1);
-    --shadow-lift: 0 2px 4px rgba(0, 0, 0, 0.06), 0 16px 32px -12px rgba(0, 0, 0, 0.18);
-    --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.06), 0 20px 48px -16px rgba(0, 0, 0, 0.2);
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 8px -4px rgba(0, 0, 0, 0.1);
+    --shadow-lift: 0 0 0 1px rgba(0, 0, 0, 0.03), 0 2px 4px rgba(0, 0, 0, 0.06), 0 8px 14px -4px rgba(0, 0, 0, 0.14);
+    --shadow-pop: 0 0 0 1px rgba(0, 0, 0, 0.03), 0 1px 2px rgba(0, 0, 0, 0.05), 0 4px 10px -2px rgba(0, 0, 0, 0.12);
   }
 }

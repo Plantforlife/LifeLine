@@ -1,12 +1,9 @@
-// 系统文件对话框（桌面版用 Tauri 的 dialog 插件）。
-
-import { isTauri } from './env';
+// 系统文件对话框（Tauri 的 dialog 插件，只有桌面程序有）。
 
 const JSON_FILTER = [{ name: 'JSON', extensions: ['json'] }];
 
 export const files = {
   async pickFolder(title: string): Promise<string | null> {
-    if (!isTauri) throw new Error('浏览器预览里不能选文件夹，桌面版才有');
     const { open } = await import('@tauri-apps/plugin-dialog');
     const r = await open({ directory: true, title });
     return typeof r === 'string' ? r : null;
@@ -24,7 +21,6 @@ export const files = {
   },
 
   async confirm(message: string, title: string): Promise<boolean> {
-    if (!isTauri) return window.confirm(message);
     const { confirm } = await import('@tauri-apps/plugin-dialog');
     return confirm(message, { title, kind: 'warning', okLabel: '确定', cancelLabel: '取消' });
   },

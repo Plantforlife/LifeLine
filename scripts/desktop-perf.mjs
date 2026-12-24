@@ -1,13 +1,13 @@
 // 桌面版性能测试：往临时数据目录里塞一年的数据（默认约 2800 个节点，可以用第一个参数放大倍数），
-// 然后量打开、勾选完成、平移、缩放、拖动、搜索各要多久。界面是正式版的前端，数据走真实的 SQLite。
+// 然后量打开、勾选完成、平移、缩放、拖动、搜索、进场退场各要多久。界面是正式版的前端，数据走真实的 SQLite。
 //
 // 用法：先 `npx tauri build --debug --no-bundle`，再 `node scripts/desktop-perf.mjs [倍数]`
 
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { connect, launch, wait, waitFor, freePort } from './cdp.mjs';
+import { connect, launch, sweep, wait, waitFor, freePort } from './cdp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const exe = process.env.LIFELINE_EXE ?? join(root, 'src-tauri', 'target', 'debug', 'lifeline.exe');
@@ -235,6 +235,26 @@ try {
   await zoom(100, 100, 100, -100, -100, -100); // 第一次要现编译着色器，不算
   result.zoomNear = await zoom(-100, -100, -100, 100, 100, 100);
   result.zoomSwap = await zoom(100, 100, 100, 100, 100, 100, -100, -100, -100, -100, -100, -100);
+  // 进场、退场：挑看得见的里面子项最多的那条，删掉、撤销、收起、展开；再换页签
+  const press = (k, code, vk, modifiers = 0) => cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: k, code, windowsVirtualKeyCode: vk, modifiers });
+  await press('0', 'Digit0', 48, 2);
+  await press('Home', 'Home', 36);
+  await wait(900);
+  const seen = JSON.parse(await cdp.evaluate(`JSON.stringify([...document.querySelectorAll('.node[data-node-id]')].map((e) => [e.dataset.nodeId, e.getBoundingClientRect()]).filter(([, r]) => r.left > 20 && r.right < innerWidth - 330 && r.top > 60 && r.bottom < innerHeight - 60).map(([id, r]) => [id, r.left + r.width * 0.6, r.top + r.height / 2]))`));
+  const kids = (id) => nodes.filter((n) => n.parentId === id).reduce((sum, n) => sum + 1 + kids(n.id), 0);
+  const [most, x, y] = seen.sort((a, b) => kids(b[0]) - kids(a[0]))[0];
+  for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 });
+  await wait(300);
+  const run = (act) => frames(async () => (await act(), await wait(500)));
+  result.flow = {
+    带子项: kids(most),
+    删除: await run(() => press('Delete', 'Delete', 46)),
+    撤销: await run(() => press('z', 'KeyZ', 90, 2)),
+    收起: await run(() => press('ArrowUp', 'ArrowUp', 38, 2)),
+    展开: await run(() => press('ArrowDown', 'ArrowDown', 40, 2)),
+    去逾期: await run(() => click('逾期')),
+    回时间轴: await run(() => click('时间轴')),
+  };
   await cdp.send('Emulation.clearDeviceMetricsOverride');
   await wait(400);
   await click('逾期');
@@ -256,11 +276,7 @@ try {
 } finally {
   app.kill();
   await wait(1000);
-  try {
-    rmSync(dataDir, { recursive: true, force: true });
-  } catch {
-    /* 文件可能还被占用 */
-  }
+  sweep(dataDir);
 }
 
 console.log(JSON.stringify(result, null, 2));

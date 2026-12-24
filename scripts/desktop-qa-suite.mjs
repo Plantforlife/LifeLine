@@ -8,6 +8,7 @@
 //   只跑其中一份：`node scripts/desktop-qa-suite.mjs 2/6`
 //   窗口都开在屏幕外面，不打扰正在用电脑的人；想看着它跑就设 LIFELINE_TEST_WINDOW=show
 //   设 LIFELINE_EXE 可以测别的 exe
+//   设 QA_WEB=1 就改测电脑网页：两边是同一套界面，用示例数据版的网页在无头浏览器里跑一遍同样的，不用先打包
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -15,6 +16,21 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const src = join(dirname(fileURLToPath(import.meta.url)), '..');
 const arg = process.argv[2] ?? '';
+
+// 测网页：先打一份包，在本机发出去。分成几份跑的时候，几份用同一个地址（各开各的浏览器，数据互不影响）
+let page = process.env.QA_URL;
+let done = () => {};
+if (process.env.QA_WEB && !page) {
+  const { buildWeb, serveWeb } = await import('./web.mjs');
+  const dist = mkdtempSync(join(tmpdir(), 'lifeline-web-'));
+  await buildWeb(dist, { demo: true });
+  const web = await serveWeb(dist);
+  page = web.url;
+  done = () => {
+    web.close();
+    rmSync(dist, { recursive: true, force: true });
+  };
+}
 
 // 全套：分成几份，每份一个进程、一个窗口、一份自己的临时数据，互不影响。
 // 大部分时间在等动画，不占多少 CPU；机器慢就用 QA_PARTS 调小
@@ -25,7 +41,7 @@ if (arg === 'all') {
     Array.from({ length: N }, (_, i) =>
       new Promise((res) => {
         let out = '';
-        const p = spawn(process.execPath, [fileURLToPath(import.meta.url), `${i + 1}/${N}`], { env: process.env });
+        const p = spawn(process.execPath, [fileURLToPath(import.meta.url), `${i + 1}/${N}`], { env: { ...process.env, ...(page && { QA_URL: page }) } });
         p.stdout.on('data', (d) => (out += d));
         p.stderr.on('data', (d) => (out += d));
         p.on('exit', (code) => res({ out, code }));
@@ -39,12 +55,13 @@ if (arg === 'all') {
   // 有一份中途断了（没打出合计）也算没过，不能只看打出来的那些
   const broken = outs.filter((o) => !/共 \d+ 组/.test(o.out) || /QA 中断/.test(o.out)).length;
   console.log(`\n共 ${pass + fail.length} 组，通过 ${pass}，不通过 ${fail.length}${broken ? `，中途断掉 ${broken} 份` : ''}`);
+  done();
   process.exit(fail.length || broken ? 1 : 0);
 }
 
 const part = /^(\d+)\/(\d+)$/.exec(arg);
 const only = arg && !part ? new Set(arg.split(',')) : null;
-const { connect, launch, waitFor, wait, freePort } = await import(pathToFileURL(join(src, 'scripts', 'cdp.mjs')).href);
+const { connect, launch, sweep, waitFor, wait, freePort } = await import(pathToFileURL(join(src, 'scripts', 'cdp.mjs')).href);
 const exe = process.env.LIFELINE_EXE ?? join(src, 'src-tauri', 'target', 'release', 'lifeline.exe');
 // 每份从不同的端口找起：同时开跑的两个进程找到同一个端口，就会连到同一个窗口上互相捣乱
 const PORT = await freePort(part ? 9370 + Number(part[1]) * 20 : 9600 + (process.pid % 300));
@@ -69,8 +86,11 @@ const SEED = [
   node({ id: 'U', title: '未定U', type: 'todo', date: null, order: 1 }),
 ];
 const VISIBLE = 7;
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-const app = launch(exe, dataDir, PORT);
+const app = page ? (await import('./phone.mjs')).startBrowser(dataDir, PORT, page, ['--window-size=1280,800']) : launch(exe, dataDir, PORT);
+/** 网页的示例数据存在哪里（web.mjs 的 DEMO_KEY） */
+const KEY = 'lifeline.demo.nodes';
 const results = [];
 let cdp;
 try {
@@ -84,6 +104,7 @@ try {
     return v === undefined ? undefined : JSON.parse(v);
   };
   const db = async () => {
+    if (page) return json(`JSON.parse(localStorage.getItem('${KEY}') ?? '{}')`);
     const rows = JSON.parse(await cdp.evaluate(`window.__TAURI_INTERNALS__.invoke('db_load').then((r) => JSON.stringify(r))`) ?? '[]');
     return Object.fromEntries(rows.map((s) => JSON.parse(s)).map((n) => [n.id, n]));
   };
@@ -100,27 +121,33 @@ try {
     }
     slowest = Math.max(slowest, Date.now() - t0);
   };
-  const reset = async (extra = []) => {
+  /** 刷新，等新的那一页出来：旧的那页先做个记号，不然刷新还没真的发生，就在旧页面上接着测了 */
+  const refresh = async (first, ready, ms = 15000) => {
+    await $(`(async () => { ${first}; window.qaOld = 1; location.reload(); })()`);
+    await wait(100);
+    await waitFor(cdp, `!window.qaOld && ${ready}`, ms);
+  };
+  /** board：未定放大成小时间轴，不给就是清单；dock：靠在哪，不给就是右上（每项开跑前都放回去，上一项改过的不带过来） */
+  const reset = async (extra = [], { board = false, dock } = {}) => {
     const all = [...SEED, ...extra];
-    await $(`(async () => {
-      const inv = window.__TAURI_INTERNALS__.invoke;
+    await $(`sessionStorage.removeItem('qa.tour'); localStorage.setItem('lifeline.settings', JSON.stringify({ ...JSON.parse(localStorage.getItem('lifeline.settings') ?? '{}'), panelBig: ${board}, panelCollapsed: false, panelSize: null, dock: ${dock ? `'${dock}'` : 'undefined'}, keys: undefined, roam: undefined, pace: undefined, wheel: undefined }))`);
+    const put = page
+      ? `localStorage.setItem('${KEY}', ${JSON.stringify(JSON.stringify(Object.fromEntries(all.map((n) => [n.id, n]))))})`
+      : `const inv = window.__TAURI_INTERNALS__.invoke;
       const rows = (await inv('db_load')).map((s) => JSON.parse(s));
       const del = rows.map((n) => ({ id: n.id, before: n, after: null }));
       const add = ${JSON.stringify(all)}.map((n) => ({ id: n.id, before: null, after: n }));
-      await inv('db_apply', { changes: [...del, ...add] });
-      location.reload();
-    })()`);
-    await wait(400);
-    await waitFor(cdp, `document.querySelectorAll('.node[data-node-id]').length >= ${VISIBLE} && !!document.querySelector('.pill.today')`, 15000);
+      await inv('db_apply', { changes: [...del, ...add] })`;
+    await refresh(put, `document.querySelectorAll('.node[data-node-id]').length >= ${VISIBLE} && !!document.querySelector('.pill.today')`);
     await wait(250);
     await settle();
   };
-  const R = (id) => json(`(() => { const e = document.querySelector('[data-node-id="${id}"]:not(.leaving)'); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2 }; })()`);
+  const R = (id) => json(`(() => { const e = document.querySelector('[data-node-id="${id}"]'); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2 }; })()`);
   const at = (r, fx = 0.3) => [r.x + Math.min(40, r.w * fx), r.cy];
   const vp = await json(`(() => { const r = document.querySelector('.canvas').getBoundingClientRect(); return { l: r.left, t: r.top, w: r.width, h: r.height }; })()`);
   const BLANK = [vp.l + 60, vp.t + vp.h - 60];
   const M = { alt: 1, ctrl: 2, shift: 8 };
-  const mask = (b) => (b === 'right' ? 2 : b === 'middle' ? 4 : 1);
+  const mask = (b) => ({ right: 2, middle: 4, back: 8, forward: 16 })[b] ?? 1;
   const mouse = (type, x, y, o = {}) => cdp.send('Input.dispatchMouseEvent', { type, x, y, button: o.button ?? 'left', buttons: o.buttons ?? 0, clickCount: o.clickCount ?? 1, modifiers: o.modifiers ?? 0, deltaX: o.deltaX, deltaY: o.deltaY });
   const click = async (x, y, o = {}) => {
     await mouse('mouseMoved', x, y, { modifiers: o.modifiers });
@@ -158,6 +185,10 @@ try {
     esc: () => key('Escape', 'Escape', 27),
     tab: (m = 0) => key('Tab', 'Tab', 9, m),
     space: () => key(' ', 'Space', 32, 0, ' '),
+    /** 勾完成 */
+    x: () => key('x', 'KeyX', 88, 0, 'x'),
+    /** 写备注 */
+    n: () => key('n', 'KeyN', 78, 0, 'n'),
     f2: () => key('F2', 'F2', 113),
     f1: () => key('F1', 'F1', 112),
     del: () => key('Delete', 'Delete', 46),
@@ -166,26 +197,26 @@ try {
     tick: () => key('`', 'Backquote', 192, 0, '`'),
     digit: (n) => key(String(n), `Digit${n}`, 48 + n, 0, String(n)),
     arrow: (d) => key(`Arrow${d}`, `Arrow${d}`, { Left: 37, Up: 38, Right: 39, Down: 40 }[d]),
-    ctrl: (ch, m = 0) => key(ch, `Key${ch.toUpperCase()}`, ch.toUpperCase().charCodeAt(0), M.ctrl | m),
+    ctrl: (ch, m = 0) => key(ch, `${/\d/.test(ch) ? 'Digit' : 'Key'}${ch.toUpperCase()}`, ch.toUpperCase().charCodeAt(0), M.ctrl | m),
   };
   const type = async (text) => {
     await cdp.send('Input.insertText', { text });
     await wait(150);
   };
   const editing = () => json(`(() => { const e = document.querySelector('.node.editing'); return e ? { id: e.dataset.nodeId, value: e.querySelector('textarea')?.value } : null; })()`);
-  const selected = () => json(`[...document.querySelectorAll('.node.selected:not(.leaving)')].map((e) => e.dataset.nodeId).sort()`);
-  const menu = () => json(`(() => { const m = document.querySelector('.ctxmenu'); return m ? [...m.querySelectorAll('.menu-item-btn')].map((b) => b.querySelector('.menu-text-line').textContent.trim()) : null; })()`);
-  const toast = () => $(`document.querySelector('.toast .toast-text')?.textContent ?? null`);
+  const selected = () => json(`[...document.querySelectorAll('.node.selected[data-node-id]')].map((e) => e.dataset.nodeId).sort()`);
+  const menu = () => json(`(() => { const m = document.querySelector('.ctxmenu:not([data-out])'); return m ? [...m.querySelectorAll('.menu-item-btn')].map((b) => b.querySelector('.menu-text-line').textContent.trim()) : null; })()`);
+  const toast = () => $(`document.querySelector('.toast:not([data-out]) .toast-text')?.textContent ?? null`);
   /** 画布的变换：.cam 管平移和临时放大缩小，.world 是按几倍画的；合起来写成一个，好比较、好取数 */
   const world = () => $(`(() => { const c = document.querySelector('.cam')?.style.transform ?? ''; const w = document.querySelector('.world')?.style.transform ?? ''; const z = (t) => Number(/scale\\(([\\d.e-]+)\\)/.exec(t)?.[1] ?? 1); return c.replace(/scale\\(.*/, '') + 'scale(' + (z(c) * z(w)).toFixed(4) + ')'; })()`);
   const focusField = () => $(`document.activeElement?.closest('[data-field]')?.dataset.field ?? document.activeElement?.dataset?.field ?? (document.activeElement?.className || document.activeElement?.tagName)`);
   const undoEnabled = () => $(`!document.querySelector('button[aria-label="撤销"]')?.disabled`);
-  const live = () => $(`document.querySelectorAll('.node[data-node-id]:not(.leaving)').length`);
+  const live = () => $(`document.querySelectorAll('.node[data-node-id]').length`);
   const fire = (type, text) => json(`(() => { const dt = new DataTransfer(); ${text ? `dt.setData('text/plain', ${JSON.stringify(text)});` : ''} const e = new ClipboardEvent('${type}', { clipboardData: dt, bubbles: true, cancelable: true }); document.dispatchEvent(e); return { prevented: e.defaultPrevented, text: dt.getData('text/plain') }; })()`);
 
   // ── 用例 ──
   const cases = [];
-  const c = (id, name, fn, extra) => cases.push({ id, name, fn, extra });
+  const c = (id, name, fn, extra, opts) => cases.push({ id, name, fn, extra, opts });
 
   c('A1', '左键点选中；Ctrl+点只是选中', async () => {
     await click(...at(await R('A')));
@@ -441,7 +472,7 @@ try {
     const target = day(off);
     await $(`document.querySelector('.month-label')?.click()`);
     await wait(300);
-    await $(`[...document.querySelectorAll('.cal-day')].find((b) => b.textContent === '${Number(day(off).slice(8))}')?.click()`);
+    await $(`document.querySelector('.cal-day[aria-label="${target}"]')?.click()`);
     await wait(1000);
     const t = await toast();
     const pill = await json(`(() => { const p = [...document.querySelectorAll('.pill')].find((x) => x.textContent.includes('${md(target)}')); if (!p) return null; const r = p.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
@@ -472,7 +503,7 @@ try {
     const u = await json(`(() => { const e = [...document.querySelectorAll('.u-row')].find((x) => x.textContent.includes('未定U')); const r = e.getBoundingClientRect(); return [r.left + 60, r.top + r.height / 2]; })()`);
     await click(...u);
     await wait(200);
-    return [await $(`!!document.querySelector('.popover')`), { u }];
+    return [await $(`!!document.querySelector('.attrs[data-kind="list"]')`), { u }];
   });
 
   c('U4', '未定的事很多：面板在里面滚动，不盖到主干下面；输入框还看得见', async () => {
@@ -491,7 +522,7 @@ try {
   const sFocused = () => $(`document.activeElement === document.querySelector('.search-pop input')`);
   const sRows = () => json(`[...document.querySelectorAll('.s-row')].map((r) => ({ t: r.querySelector('.s-title')?.textContent, d: r.querySelector('.s-detail')?.textContent ?? null, date: r.querySelector('.s-date')?.textContent, on: r.classList.contains('active') }))`);
   const sCount = () => $(`document.querySelector('.search-count')?.textContent ?? null`);
-  const inView = (id) => json(`(() => { const e = document.querySelector('.node[data-node-id="${id}"]:not(.leaving)'); const c = document.querySelector('.canvas').getBoundingClientRect(); if (!e) return false; const r = e.getBoundingClientRect(); return r.left >= c.left && r.right <= c.right && r.top >= c.top && r.bottom <= c.bottom; })()`);
+  const inView = (id) => json(`(() => { const e = document.querySelector('.node[data-node-id="${id}"]'); const c = document.querySelector('.canvas').getBoundingClientRect(); if (!e) return false; const r = e.getBoundingClientRect(); return r.left >= c.left && r.right <= c.right && r.top >= c.top && r.bottom <= c.bottom; })()`);
   /** 把画布往右边（以后）拖远：过去的节点都出了视口 */
   const panFar = async () => {
     const from = [vp.l + vp.w - 60, vp.t + vp.h - 40];
@@ -588,12 +619,15 @@ try {
     const ok = tag.length === 1 && tag[0].t === '跑步' && tag[0].d === '#运动' && place.length === 1 && place[0].t === '日程D' && place[0].d === '3楼' && body.length === 1 && body[0].t === '晨练' && body[0].d === '先跑步再拉伸';
     return [ok, { tag, place, body }];
   }, [node({ id: 'T1', title: '跑步', tags: ['运动'], date: day(-3) }), node({ id: 'T2', title: '晨练\n先跑步再拉伸', date: day(-6) })]);
-  c('S7', '在搜索框里按 Delete、Ctrl+A、空格：不会动到画布上选中的节点', async () => {
+  c('S7', '在搜索框里按 Delete、Ctrl+A、空格、X、D：不会动到画布', async () => {
     await click(...at(await R('B')));
+    const w0 = await world();
     await K.ctrl('f');
     await type('abc');
     await K.del();
     await K.space();
+    await K.x();
+    await key('d', 'KeyD', 68, 0, 'd');
     await K.ctrl('a');
     await key('Backspace', 'Backspace', 8);
     await wait(200);
@@ -601,7 +635,7 @@ try {
     await K.esc();
     await wait(200);
     const d = await db();
-    return [!!d.B && d.B.status === 'todo' && v === '' && (await selected()).join() === 'B', { v, B: !!d.B, status: d.B?.status, sel: await selected() }];
+    return [!!d.B && d.B.status === 'todo' && v === '' && (await selected()).join() === 'B' && (await world()) === w0, { v, B: !!d.B, status: d.B?.status, sel: await selected() }];
   });
   c('S8', '中文输入法还在拼（li\'fa）就按拼音出结果、回车不跳；选好字照样搜', async () => {
     await K.ctrl('f');
@@ -758,16 +792,18 @@ try {
   c('B2', '选中按 `：属性快填', async () => {
     await click(...at(await R('A')));
     await key('`', 'Backquote', 192);
-    return [await $(`!!document.querySelector('.quick')`), { focus: await focusField() }];
+    return [await $(`!!document.querySelector('.attrs')`), { focus: await focusField() }];
   });
-  c('B3', '空格：待办勾完成，文字没反应', async () => {
+  c('B3', 'X：待办勾完成，文字没反应；空格不再勾', async () => {
     await click(...at(await R('B')));
-    await K.space();
+    await K.x();
     await click(...at(await R('A')));
+    await K.x();
+    await click(...at(await R('C')));
     await K.space();
     await wait(200);
     const d = await db();
-    return [d.B.status === 'done' && d.A.status === 'todo', { B: d.B.status, A: d.A.status }];
+    return [d.B.status === 'done' && d.A.status === 'todo' && d.C.status === 'todo', { B: d.B.status, A: d.A.status, C: d.C.status }];
   });
   c('B4', '复制（连子项）再粘贴到后面', async () => {
     await click(...at(await R('A')));
@@ -854,10 +890,11 @@ try {
   });
   c('B10', 'F1 / ? 速查', async () => {
     await K.f1();
-    const h1 = await $(`!!document.querySelector('.help')`);
+    const help = () => $(`!!document.querySelector('.help-backdrop:not([data-out]) .help')`);
+    const h1 = await help();
     await K.esc();
     await key('?', 'Slash', 191, M.shift, '?');
-    const h2 = await $(`!!document.querySelector('.help')`);
+    const h2 = await help();
     await K.esc();
     return [h1 && h2, { h1, h2 }];
   });
@@ -894,7 +931,7 @@ try {
     await K.enter();
     return [(await db()).A.title === '节点A\n第二行' && !(await editing()), { mid, title: (await db()).A.title }];
   });
-  c('C5', '待办第二行显示成小字', async () => {
+  c('C5', '待办的备注显示成小字', async () => {
     await dbl(...at(await R('B')));
     await K.end(M.ctrl);
     await K.enter(M.shift);
@@ -903,15 +940,19 @@ try {
     await wait(200);
     return [await $(`[...document.querySelectorAll('[data-node-id="B"] .small')].some((e) => e.textContent.includes('小字'))`), { title: (await db()).B.title }];
   });
-  c('C6', '日程第二行是备注，最多两行', async () => {
+  c('C6', '日程、待办里 Shift+回车是去写备注；备注里 Shift+回车换行，回车保存；卡片上显示成小字', async () => {
     await dbl(...at(await R('D')));
     await K.end(M.ctrl);
     await K.enter(M.shift);
     await type('带周报');
     await K.enter(M.shift);
+    await type('提前十分钟到');
+    await K.enter();
     const ended = !(await editing());
     await wait(200);
-    return [ended && (await db()).D.title === '日程D\n带周报' && (await $(`[...document.querySelectorAll('[data-node-id="D"] .small')].some((e) => e.textContent.includes('带周报'))`)), { ended, title: (await db()).D.title }];
+    const { title, note } = (await db()).D;
+    const small = await $(`document.querySelector('[data-node-id="D"] .note, [data-node-id="D"] .small')?.innerText ?? ''`);
+    return [ended && title === '日程D' && note === '带周报\n提前十分钟到' && small.includes('带周报') && small.includes('提前十分钟到'), { ended, title, note, small }];
   });
   c('C7', '新建填属性后 Ctrl+Z 一次：整个撤销', async () => {
     const pill = await json(`(() => { const r = document.querySelector('.pill.today').getBoundingClientRect(); return [r.left + r.width / 2, r.top]; })()`);
@@ -944,22 +985,22 @@ try {
   c('D1', '编辑时按 `：弹快填、停在类型', async () => {
     await dbl(...at(await R('A')));
     await K.tick();
-    return [(await $(`!!document.querySelector('.quick')`)) && (await focusField()) === 'type', { focus: await focusField() }];
+    return [(await $(`!!document.querySelector('.attrs')`)) && (await focusField()) === 'type', { focus: await focusField() }];
   });
   c('D2-D5', '数字 2 换待办；Tab 到日期打「明天」；时刻打 930；回车', async () => {
     await dbl(...at(await R('A')));
     await K.tick();
     await K.digit(2);
-    const fields = await json(`[...document.querySelectorAll('.quick [data-field]')].map((e) => e.dataset.field)`);
+    const fields = await json(`[...document.querySelectorAll('.attrs [data-field]')].map((e) => e.dataset.field)`);
     for (let i = 0; i < 8 && (await focusField()) !== 'date'; i++) await K.tab();
     await type('明天');
-    const hint = await $(`document.querySelector('.quick [data-field="date"]')?.closest('.q-ctl')?.querySelector('.q-hint')?.textContent ?? null`);
+    const hint = await $(`document.querySelector('.attrs [data-field="date"]')?.closest('.q-ctl')?.querySelector('.q-hint')?.textContent ?? null`);
     for (let i = 0; i < 8 && (await focusField()) !== 'time'; i++) await K.tab();
     await type('930');
     await K.enter();
     await wait(300);
     const d = (await db()).A;
-    return [d.type === 'todo' && d.date === day(1) && d.time === '09:30' && !(await $(`!!document.querySelector('.quick')`)), { fields, hint, type: d.type, date: d.date, time: d.time }];
+    return [d.type === 'todo' && d.date === day(1) && d.time === '09:30' && !(await $(`!!document.querySelector('.attrs')`)), { fields, hint, type: d.type, date: d.date, time: d.time }];
   });
   c('D6', '中文输入法下按 `（打出「·」）：也能开快填，正文不多「·」', async () => {
     await dbl(...at(await R('A')));
@@ -968,7 +1009,7 @@ try {
     await cdp.send('Input.insertText', { text: '·' });
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: '`', code: 'Backquote', windowsVirtualKeyCode: 192 });
     await wait(250);
-    const quick = await $(`!!document.querySelector('.quick')`);
+    const quick = await $(`!!document.querySelector('.attrs')`);
     const val = (await editing())?.value;
     await K.esc();
     await K.esc();
@@ -980,7 +1021,7 @@ try {
     await K.tick();
     await K.tick();
     await wait(200);
-    const quick = await $(`!!document.querySelector('.quick')`);
+    const quick = await $(`!!document.querySelector('.attrs')`);
     const val = (await editing())?.value;
     await K.enter();
     return [!quick && (await db()).A.title === '节点A`', { quick, val, title: (await db()).A.title }];
@@ -990,12 +1031,40 @@ try {
     await K.tick();
     for (let i = 0; i < 8 && (await focusField()) !== 'date'; i++) await K.tab();
     await type('啦啦啦');
-    const bad = await $(`!!document.querySelector('.quick .q-hint.bad')`);
+    const bad = await $(`!!document.querySelector('.attrs .q-hint.bad')`);
     await K.tab();
     await K.esc();
     await K.esc();
     return [bad && (await db()).B.date === T, { bad, date: (await db()).B.date }];
   });
+
+  c('D8b', '点进日期：原来的字先选中，再点一下才放光标，重新点进来直接打就换掉；地点是点哪里就从哪里接着写', async () => {
+    const into = async (k) => {
+      const [x, y] = await json(`(() => { const r = document.querySelector('.attrs [data-field="${k}"]').getBoundingClientRect(); return [r.left + 20, r.top + r.height / 2]; })()`);
+      await click(x, y);
+      return json(`(() => { const e = document.activeElement; const n = e.selectionEnd - e.selectionStart; return [e.dataset.field, n === e.value.length ? '全选' : n ? '选了一段' : '光标']; })()`);
+    };
+    await dbl(...at(await R('LOC')));
+    await K.tick();
+    const got = [await into('date'), await into('date'), await into('location'), await into('date')];
+    await type('明天');
+    await K.enter();
+    await wait(300);
+    const { date, location } = (await db()).LOC;
+    return [same(got, [['date', '全选'], ['date', '光标'], ['location', '光标'], ['date', '全选']]) && date === day(1) && location === '河边老地方', { got, date, location }];
+  }, [node({ id: 'LOC', title: '看展', type: 'event', date: T, order: 9, location: '河边老地方' })]);
+
+  c('D8c', '点属性面板里某一行的名字：光标停在那一格', async () => {
+    await dbl(...at(await R('LOC')));
+    await K.tick();
+    const got = [];
+    for (const k of ['location', 'date']) {
+      const [x, y, on] = await json(`(() => { const r = document.querySelector('.attrs [data-line="${k}"]').getBoundingClientRect(); const [x, y] = [r.left + 14, r.top + r.height / 2]; return [x, y, !!document.elementFromPoint(x, y).closest('input')]; })()`);
+      await click(x, y);
+      got.push([on, await $(`document.activeElement.dataset.field ?? document.activeElement.tagName`)]);
+    }
+    return [same(got, [[false, 'location'], [false, 'date']]), got];
+  }, [node({ id: 'LOC', title: '看展', type: 'event', date: T, order: 9, location: '河边老地方' })]);
 
   c('D9-D10', '选中多个：提示条、` 弹批量编辑', async () => {
     await click(...at(await R('A')));
@@ -1003,7 +1072,7 @@ try {
     await click(...at(await R('C')), { button: 'right', modifiers: M.shift });
     const bar = await $(`document.querySelector('.selbar')?.textContent ?? null`);
     await key('`', 'Backquote', 192);
-    const head = await $(`document.querySelector('.quick')?.textContent?.slice(0, 12) ?? null`);
+    const head = await $(`document.querySelector('.attrs')?.textContent?.slice(0, 12) ?? null`);
     return [!!bar && /3/.test(bar) && /批量编辑 3 项/.test(head ?? ''), { bar, head }];
   });
   c('D11-D12', '批量：属性标「1/3」、「多个值」；改颜色一起变', async () => {
@@ -1011,7 +1080,7 @@ try {
     await click(...at(await R('B')), { button: 'right', modifiers: M.shift });
     await click(...at(await R('C')), { button: 'right', modifiers: M.shift });
     await key('`', 'Backquote', 192);
-    const counts = await json(`[...document.querySelectorAll('.quick .q-count')].map((e) => e.textContent)`);
+    const counts = await json(`[...document.querySelectorAll('.attrs .q-count')].map((e) => e.textContent)`);
     for (let i = 0; i < 12 && (await focusField()) !== 'color'; i++) await K.tab();
     await K.digit(1);
     await K.enter();
@@ -1061,11 +1130,11 @@ try {
   }, [node({ id: 'L', title: '有标签', type: 'todo', order: 6, tags: ['家里'], links: [{ url: 'https://example.com', title: '' }] })]);
   c('E7', '重复待办勾完成：生成下一次；有子项时问', async () => {
     await click(...at(await R('RP')));
-    await K.space();
+    await K.x();
     await wait(400);
     const next = Object.values(await db()).filter((x) => x.title === '倒垃圾');
     await click(...at(await R('RK')));
-    await K.space();
+    await K.x();
     await wait(400);
     const dialog = await $(`document.querySelector('.dialog, [role="dialog"]')?.textContent?.slice(0, 40) ?? null`);
     await K.esc();
@@ -1076,12 +1145,11 @@ try {
     node({ id: 'RK1', title: '鸡蛋', type: 'todo', order: 1, parentId: 'RK' }),
   ]);
 
-  c('F2', '设置里有「到了时刻发系统通知」开关', async () => {
+  c('F2', '设置里有「到时刻发系统通知」开关', async () => {
     await $(`document.querySelector('button[aria-label="设置"]')?.click()`);
     await wait(300);
-    const box = await $(`[...document.querySelectorAll('label')].some((l) => /时刻.*通知|通知/.test(l.textContent) && l.querySelector('input[type=checkbox]'))`);
+    const box = await $(`!!document.querySelector('.settings [role="switch"][aria-label="到时刻发系统通知"]')`);
     await K.esc();
-    await click(...BLANK);
     return [box, {}];
   });
   c('F3', '逾期画布：只有过了当天没勾的待办、购物', async () => {
@@ -1094,19 +1162,12 @@ try {
   }, [node({ id: 'X', title: '昨天的文字', date: day(-1), order: 2 })]);
   c('F4', '未定面板：勾选框；输入框不按回车点别处也能加上', async () => {
     const box = await $(`!!document.querySelector('.panel [role="checkbox"], .panel .check, .panel input[type=checkbox]')`);
-    const input = await json(`(() => { const r = document.querySelector('.panel input[placeholder="添加未定事项"]').getBoundingClientRect(); return [r.left + 20, r.top + r.height / 2]; })()`);
+    const input = await json(`(() => { const r = document.querySelector('.panel .panel-input').getBoundingClientRect(); return [r.left + 20, r.top + r.height / 2]; })()`);
     await click(...input);
     await type('新的未定');
     await click(...BLANK);
     await wait(300);
     return [box && Object.values(await db()).some((x) => x.title === '新的未定' && x.date === null), { box }];
-  });
-  c('F5', '新建、删除时卡片动画', async () => {
-    await click(...at(await R('C')));
-    await K.del();
-    const anim = await $(`document.querySelector('.world')?.dataset.anim ?? null`);
-    const leaving = await $(`!!document.querySelector('.node.leaving')`);
-    return [anim === 'on' && leaving, { anim, leaving }];
   });
   c('F6-F7', '换主题；点「今天」、下个月有动画', async () => {
     const t0 = await $(`document.documentElement.dataset.theme`);
@@ -1160,7 +1221,7 @@ try {
   const caretAt = () => $(`document.activeElement?.selectionStart ?? null`);
   const item = (t) => $(`(() => { const b = [...document.querySelectorAll('.ctxmenu .menu-item-btn')].find((x) => x.textContent.startsWith(${JSON.stringify(t)})); b?.click(); return !!b; })()`);
   const foldText = (id) => $(`document.querySelector('[data-node-id="${id}"] .fold')?.textContent ?? null`);
-  const shown = (id) => $(`!!document.querySelector('[data-node-id="${id}"]:not(.leaving)')`);
+  const shown = (id) => $(`!!document.querySelector('[data-node-id="${id}"]')`);
   const tab = async (name) => {
     await $(`[...document.querySelectorAll('.tab')].find((b) => b.textContent.includes('${name}'))?.click()`);
     await wait(450);
@@ -1180,7 +1241,7 @@ try {
     await K.ctrl('f');
     await type(q);
     await wait(200);
-    const r = await json(`({ rows: [...document.querySelectorAll('.s-row .s-title')].map((e) => e.textContent), marks: [...document.querySelectorAll('.s-row mark')].map((e) => e.textContent), empty: document.querySelector('.search-empty')?.textContent ?? null, lit: [...document.querySelectorAll('.node[data-node-id]:not(.dimmed):not(.leaving)')].map((e) => e.dataset.nodeId) })`);
+    const r = await json(`({ rows: [...document.querySelectorAll('.s-row .s-title')].map((e) => e.textContent), marks: [...document.querySelectorAll('.s-row mark')].map((e) => e.textContent), empty: document.querySelector('.search-empty')?.textContent ?? null, lit: [...document.querySelectorAll('.node[data-node-id]:not(.dimmed)')].map((e) => e.dataset.nodeId) })`);
     return r;
   };
   c('P1', '打拼音、首字母：标题、后面几行、地点、标签都找得到，标出对上的字', async () => {
@@ -1354,7 +1415,7 @@ try {
     const chips = await json(`[...document.querySelectorAll('.q-link .q-link-open')].map((b) => b.textContent)`);
     const x = await json(`(() => { const q = document.querySelector('.q-link button[aria-label^="去掉"]').getBoundingClientRect(); return [q.left + q.width / 2, q.top + q.height / 2]; })()`);
     await click(...x);
-    const open = await $(`!!document.querySelector('.quick')`);
+    const open = await $(`!!document.querySelector('.attrs')`);
     await K.enter();
     await wait(300);
     const d = (await db()).L2.links.map((l) => l.url);
@@ -1376,29 +1437,70 @@ try {
     const r = (await db()).B.repeat;
     return [f === 'interval' && v === '2' && r?.freq === 'daily' && r?.interval === 3, { f, v, r }];
   });
-  c('T13', '快填右上角「…」：打开全部属性，看得到修改历史', async () => {
+  c('T13', '快填右上角「…」：在原处往下多几行，上面的不动，看得到修改历史（网页没有历史，不留空的）；再点收起', async () => {
     await click(...at(await R('B')));
     await K.tick();
-    await $(`document.querySelector('.quick .icon-btn')?.click()`);
-    await wait(300);
-    const pop = await $(`!!document.querySelector('.popover')`);
-    await $(`[...document.querySelectorAll('.popover .link-btn')].find((b) => b.textContent.includes('修改历史'))?.click()`);
-    await wait(400);
-    const li = await $(`document.querySelectorAll('.popover .history li').length`);
-    return [pop && li >= 1 && !(await $(`!!document.querySelector('.quick')`)), { pop, li }];
+    await wait(250);
+    const look = () => json(`(() => { const a = document.querySelector('.attrs:not([data-out])'); const r = a.getBoundingClientRect(); return { rows: [...a.querySelectorAll('.q-line')].map((x) => Math.round(x.getBoundingClientRect().top - r.top)).join(), h: Math.round(r.height), acts: [...a.querySelectorAll('.q-more .link-btn')].map((x) => x.textContent).join('|'), past: a.querySelectorAll('.history li').length }; })()`);
+    const shut = await look();
+    await $(`document.querySelector('.attrs .q-dots').click()`);
+    await wait(350);
+    const open = await look();
+    await $(`[...document.querySelectorAll('.attrs .link-btn')].find((b) => b.textContent === '修改历史')?.click()`);
+    await wait(500);
+    const { past } = await look();
+    await $(`document.querySelector('.attrs .q-dots').click()`);
+    await wait(350);
+    const again = await look();
+    await K.esc();
+    const back = await editing();
+    return [open.rows === shut.rows && open.h > shut.h + 40 && open.acts === `${page ? '' : '修改历史|'}移到未定|删除` && (page ? past === 0 : past >= 1) && again.h === shut.h && back?.id === 'B', { shut, open, past, again, back }];
   });
-  c('T14', '属性浮层里改文字类型的正文：回车也是保存，Shift+回车换行', async () => {
+  c('N1', '清单里点开属性后，没停在哪一格：Delete 照常删除，Esc 关上', async () => {
+    const u = async () => json(`(() => { const r = [...document.querySelectorAll('.u-row')].find((x) => x.textContent.includes('未定U')).getBoundingClientRect(); return [r.left + 60, r.top + r.height / 2]; })()`);
+    const open = () => $(`!!document.querySelector('.attrs:not([data-out])')`);
+    await click(...(await u()));
+    const a = await open();
+    await K.esc();
+    const b = await open();
+    await click(...(await u()));
+    await key('Delete', 'Delete', 46);
+    await wait(300);
+    return [a && !b && !(await db()).U && !(await open()), { a, b, gone: !(await db()).U }];
+  });
+  c('N2', '属性里：标签按空格变成小块，空着按退格去掉最后一个；日期写「未定」就放到未定里', async () => {
+    await click(...at(await R('B')));
+    await K.tick();
+    for (let i = 0; i < 14 && (await focusField()) !== 'tags'; i++) await K.tab();
+    const chips = () => json(`[...document.querySelectorAll('.attrs [data-line="tags"] .q-chip')].map((x) => x.textContent)`);
+    await type('甲');
+    await key(' ', 'Space', 32, 0, ' ');
+    await type('乙');
+    await key(' ', 'Space', 32, 0, ' ');
+    const two = await chips();
+    await key('Backspace', 'Backspace', 8);
+    const one = await chips();
+    for (let i = 0; i < 14 && (await focusField()) !== 'date'; i++) await K.tab();
+    await type('未定');
+    await K.enter();
+    await wait(350);
+    const b = (await db()).B;
+    return [two.join() === '#甲,#乙' && one.join() === '#甲' && b.tags.join() === '甲' && b.date === null && !(await $(`!!document.querySelector('.attrs:not([data-out])')`)), { two, one, tags: b.tags, date: b.date }];
+  });
+  c('T14', '从未定清单里打开的属性：最上面改正文，回车保存、关上，Shift+回车换行', async () => {
     const u = await json(`(() => { const r = [...document.querySelectorAll('.u-row')].find((x) => x.textContent.includes('未定的文字')).getBoundingClientRect(); return [r.left + 60, r.top + r.height / 2]; })()`);
     await click(...u);
-    await $(`document.querySelector('.popover .pop-title')?.focus()`);
+    const focus = await $(`document.activeElement?.className ?? ''`);
+    await K.tab();
+    const at1 = await focusField();
     await K.end();
     await K.enter(M.shift);
     await type('第二行');
     await K.enter();
     await wait(300);
     const t = (await db()).V.title;
-    const focus = await $(`document.activeElement?.className ?? ''`);
-    return [t === '未定的文字\n第二行' && focus !== 'pop-title', { t, focus }];
+    const open = await $(`!!document.querySelector('.attrs:not([data-out])')`);
+    return [/attrs-in/.test(focus) && at1 === 'title' && t === '未定的文字\n第二行' && !open, { focus, at1, t, open }];
   }, [node({ id: 'V', title: '未定的文字', date: null, order: 2 })]);
   c('T15', '快填日期写「月/日」：离得太远就认成明年（12 月写 1/5）', async () => {
     const [y, m] = T.split('-').map(Number);
@@ -1409,10 +1511,31 @@ try {
     await item('选日期');
     await wait(350);
     await type(`${want.getMonth() + 1}/5`);
-    const hint = await $(`document.querySelector('.q-row.active .q-hint')?.textContent ?? null`);
+    const hint = await $(`[...document.querySelectorAll('.q-line.active :is(.year-step, .q-hint)')].map((e) => e.textContent).join(' ')`);
     await K.enter();
     await wait(300);
-    return [(await db()).B.date === w && (w.slice(0, 4) === T.slice(0, 4) || (hint ?? '').includes(w.slice(0, 4))), { w, got: (await db()).B.date, hint }];
+    return [(await db()).B.date === w && (w.slice(0, 4) === T.slice(0, 4) || hint.includes(w.slice(0, 4))), { w, got: (await db()).B.date, hint }];
+  });
+  c('N3', '改的是一年前的那条：只写月/日还是它那一年，点年份旁边的箭头换一年', async () => {
+    const [old, next] = [day(-345), day(-344)];
+    const fill = async (act) => {
+      await K.tick();
+      for (let i = 0; i < 14 && (await focusField()) !== 'date'; i++) await K.tab();
+      await act();
+      const year = await $(`document.querySelector('.q-line.active .year-step')?.textContent ?? null`);
+      await K.enter();
+      await wait(500);
+      return year;
+    };
+    await click(...at(await R('B')));
+    await fill(() => type(old.replaceAll('-', '/')));
+    const a = (await db()).B.date;
+    const year = await fill(() => type(md(next)));
+    const b = (await db()).B.date;
+    const step = async () => click(...(await json(`(() => { const r = document.querySelector('.q-line.active .year-step button:last-child').getBoundingClientRect(); return [r.left + 9, r.top + 10]; })()`)));
+    const later = await fill(step);
+    const d = (await db()).B.date;
+    return [a === old && b === next && year === next.slice(0, 4) && Number(later) === Number(year) + 1 && d === `${later}${next.slice(4)}`, { old, a, b, year, later, d }];
   });
   c('T16', '右键菜单直接换类型（选了好几个一起换）；空白处选新建哪一种', async () => {
     await click(...at(await R('A')));
@@ -1459,7 +1582,7 @@ try {
     const m = await menu();
     await item('属性');
     await wait(250);
-    const pop = await $(`!!document.querySelector('.popover')`);
+    const pop = await $(`!!document.querySelector('.attrs[data-kind="list"]')`);
     await K.esc();
     await click(...(await u()), { button: 'right' });
     await item('排到今天');
@@ -1491,12 +1614,12 @@ try {
     const off = await todayOff();
     return [w0 !== w1 && w0 === w2 && Math.abs(off[0]) < 3 && Math.abs(off[1]) < 3, { w0, w1, w2, off }];
   });
-  c('T31', '逾期很多天、一屏放不下：停在最近几天，不被未定面板盖住', async () => {
+  c('T31', '逾期很多天、一屏放不下，未定靠在左边：停在最近几天，不被它盖住', async () => {
     await $(`[...document.querySelectorAll('.tab')].find((b) => b.textContent.includes('逾期'))?.click()`);
     await wait(600);
-    const info = await json(`(() => { const o = document.querySelector('[data-node-id="O"]')?.getBoundingClientRect(); const p = document.querySelector('.panel').getBoundingClientRect(); return { right: o?.right ?? null, panel: p.left, far: !!document.querySelector('[data-node-id="V14"]') }; })()`);
-    return [info.right !== null && info.right < info.panel && !info.far, info];
-  }, Array.from({ length: 15 }, (_, i) => node({ id: 'V' + i, title: '很久以前没做完的事', type: 'todo', date: day(-2 - i), order: 1 })));
+    const info = await json(`(() => { const o = document.querySelector('[data-node-id="O"]')?.getBoundingClientRect(); const p = document.querySelector('.panel').getBoundingClientRect(); return { left: o?.left ?? null, right: o?.right ?? null, panel: p.right, w: innerWidth, far: !!document.querySelector('[data-node-id="V14"]') }; })()`);
+    return [info.right !== null && info.right <= info.w - 24 && info.left > info.panel && !info.far, info];
+  }, Array.from({ length: 15 }, (_, i) => node({ id: 'V' + i, title: '很久以前没做完的事', type: 'todo', date: day(-2 - i), order: 1 })), { dock: 'tl' });
   c('T21', '逾期里父节点的路径只写第一行；右键「在时间轴里看」', async () => {
     await tab('逾期');
     const crumb = await $(`document.querySelector('[data-node-id="Q1"] .crumb')?.textContent ?? null`);
@@ -1522,7 +1645,7 @@ try {
   });
   c('T23', '撤销的地方在视口外：滑过去闪一下；看得见就不动', async () => {
     await click(...at(await R('B')));
-    await K.space();
+    await K.x();
     const w0 = await world();
     await K.ctrl('z');
     await wait(500);
@@ -1620,13 +1743,13 @@ try {
       const badge = document.querySelector('.test-badge');
       const label = document.querySelector('.month-label');
       const text = label.textContent;
-      badge.style.display = 'none';
+      if (badge) badge.style.display = 'none';
       label.textContent = '2027 年 12 月';
       const bar = document.querySelector('.topbar');
       const tall = [...bar.querySelectorAll('.tab, .tool')].filter((e) => e.scrollHeight > 33).map((e) => e.textContent);
-      const right = Math.round(document.querySelector('.winctl').getBoundingClientRect().right);
+      const right = Math.round(bar.lastElementChild.getBoundingClientRect().right);
       const out = { tall, right, scroll: bar.scrollWidth, w: innerWidth };
-      badge.style.display = '';
+      if (badge) badge.style.display = '';
       label.textContent = text;
       return out;
     })()`);
@@ -1793,6 +1916,1347 @@ try {
     ],
   );
 
+  // ── 日期时刻的写法、备注、W A S D、未定的小时间轴（1.1.0） ──
+  c('W1', '快填里日期写 27/01/12、时刻写 8pm 和 10am：都认得', async () => {
+    const yy = String(Number(T.slice(2, 4)) + 1).padStart(2, '0');
+    const fill = async (field, text) => {
+      await click(...at(await R('B')));
+      await K.tick();
+      for (let i = 0; i < 14 && (await focusField()) !== field; i++) await K.tab();
+      await type(text);
+      const hint = await $(`[...document.querySelectorAll('.q-line.active :is(.year-step, .q-hint)')].map((e) => e.textContent).join(' ')`);
+      await K.enter();
+      await wait(250);
+      return hint;
+    };
+    const hint = await fill('date', `${yy}/01/12`);
+    const date = (await db()).B.date;
+    await reset();
+    await fill('time', '8pm');
+    const pm = (await db()).B.time;
+    await reset();
+    await fill('time', '10am');
+    const am = (await db()).B.time;
+    return [date === `20${yy}-01-12` && hint.includes(`20${yy}`) && pm === '20:00' && am === '10:00', { date, hint, pm, am }];
+  });
+  c('W2', '每种类型都有备注：选中按 N 直接写；标题不变；清空就没有了', async () => {
+    const out = [];
+    for (const id of ['A', 'B', 'C', 'D']) {
+      await click(...at(await R(id)));
+      await K.n();
+      await type(`${id} 的备注`);
+      await K.enter();
+      await wait(250);
+      const n = (await db())[id];
+      out.push([n.title, n.note, await $(`document.querySelector('[data-node-id="${id}"]').innerText.includes('${id} 的备注')`)]);
+    }
+    await click(...at(await R('C')));
+    await K.n();
+    await K.ctrl('a');
+    await K.del();
+    await K.enter();
+    await wait(250);
+    const gone = (await db()).C.note;
+    return [same(out, ['节点A', '待办B', '购物C', '日程D'].map((t) => [t, `${t.slice(-1)} 的备注`, true])) && gone === '', { out, gone }];
+  });
+  c('W3', '属性面板、快填里都能写备注', async () => {
+    await click(...at(await R('B')));
+    await K.tick();
+    for (let i = 0; i < 14 && (await focusField()) !== 'note'; i++) await K.tab();
+    const f = await focusField();
+    await type('快填里写的');
+    await K.enter();
+    await wait(250);
+    const a = (await db()).B.note;
+    const u = await json(`(() => { const r = [...document.querySelectorAll('.u-row')].find((x) => x.textContent.includes('未定U')).getBoundingClientRect(); return [r.left + 60, r.top + r.height / 2]; })()`);
+    await click(...u);
+    await $(`document.querySelector('.attrs [data-field="note"]')?.focus()`);
+    await type('浮层里写的');
+    await K.esc();
+    await K.esc();
+    await wait(250);
+    return [f === 'note' && a === '快填里写的' && (await db()).U.note === '浮层里写的', { f, a, u: (await db()).U.note }];
+  });
+  /** 按住一个键一会儿，系统会一直重复 */
+  const holdKey = async (code, ms, mods = 0) => {
+    const k = code.slice(3).toLowerCase();
+    const ev = (type, more = {}) => cdp.send('Input.dispatchKeyEvent', { type, key: k, code, windowsVirtualKeyCode: code.charCodeAt(3), modifiers: mods, ...(type === 'keyUp' ? {} : { text: k }), ...more });
+    await ev('keyDown');
+    for (const t0 = Date.now(); Date.now() - t0 < ms; ) {
+      await wait(33);
+      await ev('keyDown', { autoRepeat: true });
+    }
+    await ev('keyUp');
+    await wait(450);
+  };
+  c('W4', '按住 W A S D 推着画布走，松手停下；空格回到今天；正在打字时是打字', async () => {
+    const o = [await todayOff()];
+    for (const code of ['KeyD', 'KeyA', 'KeyS', 'KeyW']) {
+      await holdKey(code, 260);
+      o.push(await todayOff());
+    }
+    const [z, d, a, s, w] = o;
+    const w0 = await world();
+    await wait(300);
+    const still = w0 === (await world());
+    await holdKey('KeyD', 500);
+    const far = await todayOff();
+    await K.space();
+    await wait(900);
+    const home = await todayOff();
+    await dbl(...at(await R('A')));
+    await K.end(M.ctrl);
+    const w1 = await world();
+    await holdKey('KeyD', 120);
+    await key(' ', 'Space', 32, 0, ' ');
+    const text = (await editing())?.value ?? '';
+    const calm = w1 === (await world());
+    await K.esc();
+    return [d[0] < z[0] - 100 && a[0] > d[0] + 100 && s[1] < a[1] - 100 && w[1] > s[1] + 100 && still && far[0] < -200 && Math.abs(home[0]) < 3 && Math.abs(home[1]) < 3 && /^节点Ad+ $/.test(text) && calm, { o, still, far, home, text, calm }];
+  });
+  c('W5', '搜得到填过的每一样：时刻、价格、日期、备注、未定的哪一栏', async () => {
+    await $(`document.querySelector('.tool[aria-label*="搜索"], button[title*="搜索"]')?.click()`);
+    await wait(250);
+    const got = {};
+    for (const [q, want] of [['23:59', '日程D'], ['11:59pm', '日程D'], ['6.5', '购物C'], [md(day(2)), '后天F'], ['记得带伞', '待办B2'], ['过阵子', '学游泳']]) {
+      await $(`document.querySelector('.search-pop input').select()`);
+      await type(q);
+      await wait(200);
+      const rows = await sRows();
+      got[q] = rows.some((r) => r.t === want) || rows.map((r) => r.t);
+    }
+    return [Object.values(got).every((x) => x === true), got];
+  }, [node({ id: 'B2', title: '待办B2', type: 'todo', note: '记得带伞', order: 5 }), node({ id: 'SW', title: '学游泳', type: 'todo', date: null, col: 2, order: 1 })]);
+  const LOOSE = [
+    node({ id: 'L1', title: '没想好1', type: 'todo', date: null, order: 2 }),
+    node({ id: 'N1', title: '最近1', type: 'todo', date: null, col: 1, order: 0 }),
+    node({ id: 'N2', title: '最近2', type: 'shopping', date: null, col: 1, order: 1 }),
+    node({ id: 'N3', title: '最近2的子项', type: 'todo', date: null, col: 1, parentId: 'N2' }),
+    node({ id: 'Y1', title: '以后1', date: null, col: 3, order: 0 }),
+  ];
+  const big = { board: true };
+  c('W6', '未定按 U：清单 → 小时间轴 → 收起 → 小时间轴；四栏都在，记得住', async () => {
+    const look = () => $(`document.querySelector('.panel.big') ? '大' : document.querySelector('.panel') ? '清单' : document.querySelector('.panel-pill') ? '胶囊' : '没有'`);
+    const u = () => key('u', 'KeyU', 85, 0, 'u').then(() => wait(250));
+    const seen = [await look()];
+    for (let i = 0; i < 3; i++) {
+      await u();
+      seen.push(await look());
+    }
+    const cols = await json(`[...document.querySelectorAll('.board .pill.when')].map((e) => e.textContent)`);
+    const kept = await json(`JSON.parse(localStorage.getItem('lifeline.settings'))`);
+    return [seen.join() === '清单,大,胶囊,大' && cols.join() === '没想好,最近,过阵子,以后' && kept.panelBig === true && kept.panelCollapsed === false, { seen, cols }];
+  }, LOOSE);
+  c('W7', '小时间轴里拖：换一栏、换先后、放进子项；撤销就回去', async () => {
+    const n1 = await R('N1');
+    await drag(at(await R('L1')), [n1.x + 30, n1.y - 3]);
+    const a = (await db()).L1;
+    const said = await toast();
+    await K.ctrl('z');
+    await wait(300);
+    const b = (await db()).L1;
+    await drag(at(await R('N2')), [n1.x + 30, n1.y - 3]);
+    const { N1, N2 } = await db();
+    const y1 = await R('Y1');
+    await drag(at(await R('L1')), [y1.cx, y1.cy], { hold: 400 });
+    const child = (await db()).L1.parentId;
+    return [a.col === 1 && a.date === null && said === '已放到「最近」' && b.col === 0 && N2.order < N1.order && child === 'Y1', { col: a.col, said, back: b.col, order: [N2.order, N1.order], child }];
+  }, LOOSE, big);
+  c('W8', '小时间轴和大时间轴之间拖：拖出来排到那天，拖进来移到那一栏，子项跟着', async () => {
+    const b = await R('B');
+    await drag(at(await R('N2')), [b.x + 30, b.y - 3]);
+    const out = await db();
+    const said = await toast();
+    const n1 = await R('N1');
+    await drag(at(await R('A')), [n1.x + 30, n1.y - 3]);
+    const back = await db();
+    return [out.N2.date === T && out.N3.date === T && back.A.date === null && back.A.col === 1 && back.A1.date === null, { out: [out.N2.date, out.N3.date], said, back: [back.A.date, back.A.col, back.A1.date] }];
+  }, LOOSE, big);
+  c('W9', '点栏名、双击空白在那一栏新建；Alt+→ 换到下一栏；右键菜单里也能换', async () => {
+    await $(`[...document.querySelectorAll('.board .pill.when')][2].click()`);
+    await wait(300);
+    await type('学潜水');
+    await K.enter();
+    await wait(300);
+    const made = Object.values(await db()).find((n) => n.title === '学潜水');
+    const y = await R('Y1');
+    await dbl(y.x + 30, y.y + y.h + 6);
+    await type('去看极光');
+    await K.enter();
+    await wait(300);
+    const more = Object.values(await db()).find((n) => n.title === '去看极光');
+    await click(...at(await R('N1')));
+    await key('ArrowRight', 'ArrowRight', 39, M.alt);
+    await wait(250);
+    const next = (await db()).N1.col;
+    await click(...at(await R('N1')), { button: 'right' });
+    await $(`[...document.querySelectorAll('.ctxmenu .menu-types button')].find((b) => b.textContent === '没想好')?.click()`);
+    await wait(300);
+    return [made?.col === 2 && made.date === null && more?.col === 3 && next === 2 && (await db()).N1.col === 0, { made: made?.col, more: more?.col, next, menu: (await db()).N1.col }];
+  }, LOOSE, big);
+  c('W10', '在小时间轴里改正文、加子项、勾完成、用方向键走，都和大时间轴一样', async () => {
+    await dbl(...at(await R('N1')));
+    await K.end(M.ctrl);
+    await type('改过');
+    await K.enter(M.ctrl);
+    await type('新子项');
+    await K.enter();
+    await wait(300);
+    const d = await db();
+    const kid = Object.values(d).find((n) => n.title === '新子项');
+    await click(...at(await R('N1')));
+    await K.x();
+    await K.arrow('Right');
+    const to = await selected();
+    return [d.N1.title === '最近1改过' && kid?.parentId === 'N1' && kid.date === null && (await db()).N1.status === 'done' && to.length === 1 && to[0] !== 'N1', { title: d.N1.title, kid: kid?.parentId, status: (await db()).N1.status, to }];
+  }, LOOSE, big);
+  c('W11', '清单里按栏分开写着，拖到时间轴上就排到那天', async () => {
+    const heads = await json(`[...document.querySelectorAll('.u-when')].map((e) => e.textContent)`);
+    const row = await json(`(() => { const r = [...document.querySelectorAll('.u-row')].find((x) => x.textContent.includes('最近1')).getBoundingClientRect(); return [r.left + 60, r.top + r.height / 2]; })()`);
+    const b = await R('B');
+    await drag(row, [b.x + 40, b.y + b.h + 4]);
+    return [heads.join() === '没想好,最近,以后' && (await db()).N1.date === T, { heads, date: (await db()).N1.date }];
+  }, LOOSE);
+
+  // ── 设置 ──
+  const SET = '.settings-veil:not([data-out])';
+  /** 这个元素的中间，先滚到看得见。expr：在页面里怎么找到它 */
+  const spot = (expr) => json(`(() => { const e = ${expr}; if (!e) return null; e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+  const tap = async (expr, after = 300) => {
+    const p = await spot(expr);
+    if (!p) throw new Error(`找不到 ${expr}，教程在 ${await $(`(() => { const e = document.querySelector('.tour'); return e ? JSON.stringify([e.dataset.stage, e.dataset.act, [...e.querySelectorAll('button')].map((b) => b.textContent.trim())]) : null; })()`)}`);
+    await click(...p, { after });
+  };
+  const gear = () => tap(`document.querySelector('.settings-btn')`);
+  const setOn = () => $(`!!document.querySelector('${SET}')`);
+  const setPage = async (name) => {
+    if (!(await setOn())) await gear();
+    await tap(`document.querySelector('${SET} .set-nav [title="${name}"]')`);
+  };
+  /** 设置里叫这个名字的那一行 */
+  const setRow = (name) => `[...document.querySelectorAll('${SET} .set-row')].find((r) => r.querySelector('.set-name').textContent.replace(/\\s/g, '') === '${name}')`;
+  const setBtn = (name, text) => `[...${setRow(name)}.querySelectorAll('button')].find((b) => b.textContent.trim() === '${text}')`;
+  /** 快捷键那几组里的一行（「操作速查」上面还有一行是打开它的） */
+  const keyRow = (name) => setRow(name).replace('.set-row', '.tight .set-row');
+  /** 这件事现在有哪几个触发（两个位置，空着的不算） */
+  const rowKeys = (name) => json(`[...${keyRow(name)}.querySelectorAll('.key')].map((k) => [...k.querySelectorAll('kbd')].map((x) => x.textContent).join('+')).filter(Boolean)`);
+  /** 改这件事的第 i 个触发：点一下那个位置，再 press（按键盘、按鼠标都行） */
+  const record = async (name, i, press) => {
+    await tap(`${keyRow(name)}.querySelectorAll('.key')[${i}]`, 150);
+    await press();
+    await wait(260);
+  };
+  /** 单按一下 Ctrl、Shift 这些：依次按下，再依次松开 */
+  const MODS = { Control: [M.ctrl, 17], Alt: [M.alt, 18], Shift: [M.shift, 16] };
+  const solo = async (names, { between, hold = 0 } = {}) => {
+    let m = 0;
+    const ev = (type, k) => cdp.send('Input.dispatchKeyEvent', { type, key: k, code: `${k}Left`, windowsVirtualKeyCode: MODS[k][1], modifiers: m });
+    for (const k of names) {
+      m |= MODS[k][0];
+      await ev('rawKeyDown', k);
+    }
+    await between?.();
+    if (hold) await wait(hold);
+    for (const k of names) {
+      m &= ~MODS[k][0];
+      await ev('keyUp', k);
+    }
+    await wait(220);
+  };
+  /** 鼠标上别的键：middle、back、forward */
+  const press = (button, p = BLANK, modifiers = 0) => click(...p, { button, modifiers });
+  const kept = () => json(`JSON.parse(localStorage.getItem('lifeline.settings'))`);
+  const asks = () => $(`document.querySelector('${SET} .set-ask')?.innerText.replace(/\\s+/g, ' ') ?? null`);
+  const searching = () => $(`!!document.querySelector('.search-pop:not([data-out])')`);
+  /** 真的把 Ctrl 按下去再做（光写着 modifiers 的滚轮，是触控板两指捏合） */
+  const withCtrl = async (fn) => {
+    const ev = (type, modifiers) => cdp.send('Input.dispatchKeyEvent', { type, key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17, modifiers });
+    await ev('rawKeyDown', M.ctrl);
+    await fn();
+    await ev('keyUp', 0);
+  };
+  c('G1', '设置：右上角按钮、Ctrl+, 打开；六页都翻得到，选中的底色跟过去；Esc、点外面、再点按钮都关得掉', async () => {
+    const seen = [];
+    const note = async () => seen.push(await setOn());
+    await gear();
+    await note();
+    const pages = [];
+    for (const name of ['画布漫游', '快捷键', '同步', '数据', '关于', '通用']) {
+      await setPage(name);
+      pages.push(await json(`(() => { const on = document.querySelector('${SET} [role="tab"][aria-selected="true"]'); const [a, b] = [on, document.querySelector('${SET} .set-thumb')].map((e) => e.getBoundingClientRect()); return on.title === '${name}' && Math.abs(a.top - b.top) < 2 && document.querySelector('${SET} .set-page').innerText.length > 3; })()`));
+    }
+    await K.esc();
+    await note();
+    await key(',', 'Comma', 188, M.ctrl);
+    await wait(200);
+    await note();
+    await click(...BLANK, { after: 300 });
+    await note();
+    await gear();
+    await note();
+    await gear();
+    await note();
+    await wait(150);
+    const left = await $(`document.querySelectorAll('[data-out]').length`);
+    return [seen.join() === 'true,false,true,false,true,false' && pages.every(Boolean) && left === 0, { seen, pages, left }];
+  });
+  c('G2', '设置开着：画布上的键都不管用，选中的、数据、画面都不动', async () => {
+    await click(...at(await R('B')));
+    await gear();
+    const snap = async () => JSON.stringify([await db(), await world(), await selected(), await editing(), await searching()]);
+    const was = await snap();
+    for (const k of [[' ', 'Space', 32], ['Delete', 'Delete', 46], ['ArrowLeft', 'ArrowLeft', 37], ['x', 'KeyX', 88], ['w', 'KeyW', 87], ['Enter', 'Enter', 13], ['z', 'KeyZ', 90, M.ctrl], ['ArrowLeft', 'ArrowLeft', 37, M.alt], ['Home', 'Home', 36], ['a', 'KeyA', 65, M.ctrl], ['u', 'KeyU', 85], ['Tab', 'Tab', 9, M.shift]]) {
+      await $(`document.querySelector('.settings').focus()`);
+      await key(...k);
+    }
+    const now = await snap();
+    const inside = await $(`!!document.activeElement.closest('.settings')`);
+    await K.esc();
+    return [was === now && inside && (await selected()).join() === 'B', { was, now, inside }];
+  });
+  c('G3', '设置里能搜：中文、拼音、键名都行，搜出来的当场能改；Esc 先清空再关', async () => {
+    await gear();
+    const look = async (text) => {
+      await $(`document.querySelector('.set-find input').select()`);
+      await type(text);
+      return json(`[...document.querySelectorAll('${SET} .set-page .set-name')].map((e) => e.textContent.replace(/\\s/g, ''))`);
+    };
+    const wheel = await look('gunlun');
+    const combo = await look('ctrl f');
+    const none = [await look('没有这个'), await $(`getComputedStyle(document.querySelector('${SET} .set-found ~ .set-none')).display !== 'none'`)];
+    const one = await look('进度');
+    await tap(`${setRow('父节点上写着子项的进度')}.querySelector('[role="switch"]')`);
+    const off = (await kept()).showProgress;
+    await tap(`${setRow('父节点上写着子项的进度')}.querySelector('[role="switch"]')`);
+    await K.esc();
+    const first = [await setOn(), await $(`document.querySelector('.set-find input').value`)];
+    await K.esc();
+    return [['直接滚', '按住Ctrl滚', '按住Shift滚'].every((x) => wheel.includes(x)) && combo.join() === '搜索' && none[0].length === 0 && none[1] && one.length === 1 && off === false && (await kept()).showProgress && first.join() === 'true,' && !(await setOn()), { wheel, combo, none, one, off, first }];
+  });
+  c('G4', '最小窗口（900×560）：每一页横着不多出来，滚得到最后一行，关得掉', async () => {
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 560, deviceScaleFactor: 0, mobile: false });
+    await wait(300);
+    await gear();
+    const bad = [];
+    for (const name of ['画布漫游', '快捷键', '同步', '数据', '关于', '通用']) {
+      await setPage(name);
+      const v = await json(`(() => { const b = document.querySelector('${SET} .set-body'); b.scrollTop = 1e6; const s = document.querySelector('.settings').getBoundingClientRect(); const last = [...b.querySelectorAll('.set-row, .set-none')].at(-1)?.getBoundingClientRect(); const wide = [...b.querySelectorAll('*')].filter((e) => e.getClientRects().length && !e.closest('svg') && e.getBoundingClientRect().right > s.right + 1).length; return { over: b.scrollWidth - b.clientWidth, wide, last: last.bottom <= s.bottom + 1, fits: s.top >= 0 && s.bottom <= innerHeight && s.left >= 0 && s.right <= innerWidth }; })()`);
+      if (v.over > 0 || v.wide || !v.last || !v.fits) bad.push([name, v]);
+    }
+    await tap(`document.querySelector('${SET} [aria-label="关闭设置"]')`);
+    const shut = !(await setOn());
+    await cdp.send('Emulation.clearDeviceMetricsOverride');
+    await wait(300);
+    return [!bad.length && shut, { bad, shut }];
+  });
+
+  // ── 改快捷键 ──
+  c('G5', '改快捷键：点一下键、按新的就换好，马上管用；提示和速查跟着变；全部恢复', async () => {
+    await setPage('快捷键');
+    await tap(`${setRow('搜索')}.querySelector('.key')`, 150);
+    const waiting = await $(`document.querySelector('${SET} .key-wait')?.textContent`);
+    await K.ctrl('k');
+    const keys = [await rowKeys('搜索'), (await kept()).keys];
+    await K.esc();
+    const tip = await $(`document.querySelector('.search-btn').title`);
+    await K.ctrl('f');
+    const old = await searching();
+    await K.ctrl('k');
+    const now = await searching();
+    await K.esc();
+    await K.f1();
+    const help = await $(`[...document.querySelectorAll('.help-backdrop:not([data-out]) .help-row')].find((r) => r.textContent.includes('搜索'))?.textContent ?? ''`);
+    await K.esc();
+    await setPage('快捷键');
+    await tap(setBtn('恢复默认', '全部恢复'));
+    const back = [await rowKeys('搜索'), Object.keys((await kept()).keys ?? {}).length];
+    await K.esc();
+    return [waiting === '按一下' && same(keys, [['Ctrl+K'], { find: ['Ctrl+K'] }]) && tip.includes('Ctrl+K') && !old && now && help.includes('K') && !help.includes('F') && same(back, [['Ctrl+F'], 0]), { waiting, keys, tip, old, now, help, back }];
+  });
+  c('G6', '新的键已经有人用：先问，给它用原来的就空出来；单独恢复会要回来；算了就什么都不变', async () => {
+    await setPage('快捷键');
+    await record('完成、取消完成', 0, () => K.n());
+    const asked = await asks();
+    const before = (await kept()).keys;
+    await tap(`[...document.querySelectorAll('${SET} .set-ask button')][0]`);
+    const taken = [await rowKeys('完成、取消完成'), await rowKeys('写备注')];
+    await record('搜索', 0, () => K.ctrl('c'));
+    const copy = await asks();
+    await tap(`[...document.querySelectorAll('${SET} .set-ask button')][1]`);
+    const kept2 = [await rowKeys('搜索'), await rowKeys('复制')];
+    await K.esc();
+    await click(...at(await R('B')));
+    await K.n();
+    const done = (await db()).B.status;
+    await setPage('快捷键');
+    await tap(`${setRow('写备注')}.querySelector('[aria-label$="变回原来的"]')`);
+    const back = [await rowKeys('完成、取消完成'), await rowKeys('写备注')];
+    await K.esc();
+    return [asked.startsWith('N 现在是「写备注」') && !Object.keys(before ?? {}).length && same(taken, [['N'], []]) && copy.startsWith('Ctrl+C 现在是「复制」') && same(kept2, [['Ctrl+F'], ['Ctrl+C']]) && done === 'done' && same(back, [[], ['N']]), { asked, before, taken, copy, kept2, done, back }];
+  });
+  c('G7', '每件事两个位置：删除本来就是 Delete 和 Backspace；换掉一个、去掉一个、再加一个都行；等着按时 Esc 只是不改了', async () => {
+    await setPage('快捷键');
+    const slots = await json(`[...document.querySelectorAll('${SET} .tight .set-row')].map((r) => r.querySelectorAll('.key').length)`);
+    const two = await rowKeys('删除');
+    await record('删除', 0, () => K.esc());
+    const calm = [await setOn(), await rowKeys('删除')];
+    await tap(`${setRow('删除')}.querySelector('.key')`, 150);
+    await tap(`document.querySelector('${SET} .key-slot.recording .icon-btn')`);
+    const one = await rowKeys('删除');
+    await K.esc();
+    await click(...at(await R('B')));
+    await K.del();
+    const still = !!(await db()).B;
+    await key('Backspace', 'Backspace', 8);
+    await wait(200);
+    const gone = !(await db()).B;
+    await setPage('快捷键');
+    await record('删除', 1, () => key('F6', 'F6', 117));
+    const added = await rowKeys('删除');
+    return [slots.length > 25 && slots.every((n) => n === 2) && same(two, ['Delete', 'Backspace']) && same(calm, [true, two]) && same(one, ['Backspace']) && still && gone && same(added, ['Backspace', 'F6']), { slots: slots.length, two, calm, one, still, gone, added }];
+  });
+  c('G8', '写字的时候也认改过的键：填属性换成 F4，边写边按就打开，再按一次关掉；` 变成打出一个 `，面板的备注里也是', async () => {
+    await setPage('快捷键');
+    await tap(`${setRow('填属性')}.querySelector('.key')`, 150);
+    await key('F4', 'F4', 115);
+    await K.esc();
+    await dbl(...at(await R('B')));
+    await K.end(M.ctrl);
+    await key('`', 'Backquote', 192, 0, '`');
+    const typed = (await editing())?.value;
+    const none = !(await $(`!!document.querySelector('.attrs')`));
+    await key('F4', 'F4', 115);
+    await wait(150);
+    const shown = () => $(`!!document.querySelector('.attrs:not([data-out])')`);
+    const open = await shown();
+    await key('F4', 'F4', 115);
+    await wait(150);
+    const shut = [await shown(), (await editing())?.value];
+    await key('F4', 'F4', 115);
+    await wait(150);
+    for (let i = 0; i < 8 && (await focusField()) !== 'note'; i++) await K.tab();
+    await key('`', 'Backquote', 192, 0, '`');
+    const noted = [await $('document.activeElement.value'), await shown()];
+    await K.esc();
+    await K.esc();
+    return [typed === '待办B`' && none && open && same(shut, [false, '待办B`']) && same(noted, ['`', true]), { typed, none, open, shut, noted }];
+  });
+  c('G9', '写着字、快填也开着时按 Tab：进快填里填，不去缩进那张卡片', async () => {
+    await dbl(...at(await R('B')));
+    await K.tick();
+    await wait(150);
+    await $(`document.querySelector('textarea[data-editor="B"]').focus()`);
+    await K.tab();
+    const inside = await $(`!!document.activeElement.closest('.attrs')`);
+    const parent = (await db()).B.parentId;
+    await K.esc();
+    await K.esc();
+    return [inside && parent === null, { inside, parent }];
+  });
+
+  c('G13', '鼠标侧键、中键：录得进去；指着哪张卡片就对着哪张做，不用先选中；再按一次关掉属性，指着另一张就换成那一张的；按住中键拖还是平移', async () => {
+    await setPage('快捷键');
+    await record('完成、取消完成', 1, () => press('back'));
+    await record('填属性', 1, () => press('middle'));
+    await record('撤销', 1, () => press('forward', BLANK, M.ctrl));
+    const keys = [await rowKeys('完成、取消完成'), await rowKeys('填属性'), await rowKeys('撤销')];
+    await K.esc();
+    await click(...at(await R('A')));
+    await press('back', at(await R('B')));
+    const done = [(await db()).B.status, await selected()];
+    // 没指着卡片：对着选中的做
+    await press('back');
+    const again = (await db()).B.status;
+    await press('forward', BLANK, M.ctrl);
+    const undone = (await db()).B.status;
+    await press('middle', at(await R('A')));
+    const shown = () => json(`[!!document.querySelector('.attrs:not([data-out])'), document.querySelector('.node.editing')?.dataset.nodeId ?? null]`);
+    const open = [await $(`!!document.querySelector('.attrs:not([data-out])')`), await selected()];
+    await press('middle', at(await R('A')));
+    const twice = await shown();
+    await press('middle', at(await R('A')));
+    /** 没被面板盖住的另一张 */
+    const clear = (not) => $(`[...document.querySelectorAll('.canvas .node[data-node-id]')].find((e) => { const r = e.getBoundingClientRect(); return e.dataset.nodeId !== '${not}' && document.elementFromPoint(r.left + Math.min(40, r.width * 0.3), r.top + r.height / 2)?.closest('[data-node-id]') === e; })?.dataset.nodeId ?? null`);
+    const one = await clear('A');
+    await press('middle', at(await R(one)));
+    const other = [await shown()];
+    // 正在面板里打字时也一样
+    for (let i = 0; i < 8 && (await focusField()) !== 'date'; i++) await K.tab();
+    const field = await focusField();
+    const two = await clear(one);
+    await press('middle', at(await R(two)));
+    other.push(await shown());
+    await K.esc();
+    await K.esc();
+    const was = await world();
+    await drag(BLANK, [BLANK[0] + 120, BLANK[1] - 40], { button: 'middle' });
+    const moved = [(await world()) !== was, await $(`!!document.querySelector('.attrs:not([data-out])')`)];
+    return [same(keys, [['X', '侧键后退'], ['`', '鼠标中键'], ['Ctrl+Z', 'Ctrl+侧键前进']]) && same(done, ['done', ['B']]) && again === 'todo' && undone === 'done' && same(open, [true, ['A']]) && same(twice, [false, 'A']) && !!one && !!two && field === 'date' && same(other, [[true, one], [true, two]]) && same(moved, [true, false]), { keys, done, again, undone, open, twice, one, field, two, other, moved }];
+  });
+  c('G14', '单按一下 Ctrl、Ctrl+Shift：松开才算；和别的键一起按、中间点了鼠标、按太久、正在打字都不算', async () => {
+    await setPage('快捷键');
+    await record('操作速查', 1, () => solo(['Control']));
+    await record('放大、收起未定', 1, () => solo(['Control', 'Shift']));
+    const keys = [await rowKeys('操作速查'), await rowKeys('放大、收起未定')];
+    await K.esc();
+    const help = async () => {
+      const on = await $(`!!document.querySelector('.help-backdrop:not([data-out])')`);
+      if (on) await K.esc();
+      return on;
+    };
+    const big = () => $(`!!document.querySelector('.panel.big')`);
+    await solo(['Control']);
+    const one = [await help(), await big()];
+    await solo(['Control', 'Shift']);
+    const two = [await help(), await big()];
+    await solo(['Control', 'Shift']);
+    const not = [];
+    await solo(['Control'], { between: () => K.ctrl('0') });
+    not.push(await help());
+    await solo(['Control'], { between: () => click(...BLANK, { modifiers: M.ctrl }) });
+    not.push(await help());
+    await solo(['Control'], { hold: 700 });
+    not.push(await help());
+    await dbl(...at(await R('B')));
+    await solo(['Control']);
+    not.push(await help());
+    const writing = (await editing())?.id;
+    await K.esc();
+    return [same(keys, [['F1', 'Ctrl'], ['U', 'Ctrl+Shift']]) && same(one, [true, false]) && same(two, [false, true]) && !not.some(Boolean) && writing === 'B', { keys, one, two, not, writing }];
+  });
+  c('G15', '复制、粘贴、取消也能换：新的键管用，原来的不管用；打字时粘贴到字里', async () => {
+    await setPage('快捷键');
+    await record('复制', 0, () => key('F8', 'F8', 119));
+    await record('粘贴', 1, () => key('F9', 'F9', 120));
+    await record('取消、关掉浮层', 0, () => key('q', 'KeyQ', 81, 0, 'q'));
+    const keys = [await rowKeys('复制'), await rowKeys('粘贴'), await rowKeys('取消、关掉浮层')];
+    await K.esc();
+    const open = await setOn();
+    await key('q', 'KeyQ', 81, 0, 'q');
+    const shut = !(await setOn());
+    // 不碰系统剪贴板：换成假的；Ctrl + C / V 看完有没有被拦，也不让浏览器真的去做
+    await $(`window.__clip = ''; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (t) => { window.__clip = t; }, readText: async () => window.__clip } }); window.__held = []; window.addEventListener('keydown', (e) => { window.__held.push(e.defaultPrevented); if (e.ctrlKey && /^[cv]$/i.test(e.key)) e.preventDefault(); }); 0`);
+    await click(...at(await R('A')));
+    // 浏览器自己的复制也不能再做
+    await K.ctrl('c');
+    await K.ctrl('v');
+    const native = await json('window.__held');
+    await key('F8', 'F8', 119);
+    const clip = await $('window.__clip');
+    const n = Object.keys(await db()).length;
+    await key('F9', 'F9', 120);
+    await wait(250);
+    const pasted = Object.keys(await db()).length - n;
+    await $(`window.__clip = '别处来的'`);
+    await dbl(...at(await R('B')));
+    await K.end(M.ctrl);
+    await key('F9', 'F9', 120);
+    const typed = (await editing())?.value;
+    await key('q', 'KeyQ', 81, 0, 'q');
+    const letter = (await editing())?.value;
+    await K.enter();
+    await click(...at(await R('C')));
+    await K.esc();
+    const kept1 = await selected();
+    await key('q', 'KeyQ', 81, 0, 'q');
+    return [same(keys, [['F8'], ['Ctrl+V', 'F9'], ['Q']]) && open && shut && same(native, [true, false]) && /节点A/.test(clip) && pasted === 2 && typed === '待办B别处来的' && letter === '待办B别处来的q' && same(kept1, ['C']) && same(await selected(), []), { keys, open, shut, native, clip, pasted, typed, letter, kept1 }];
+  });
+  c('G16', '写字的时候只认现在的键：新建同级换成 F8、缩进换成 F9 以后，Alt + 回车只是存好，Tab 不缩进也不跳走；速查里跟着写', async () => {
+    await setPage('快捷键');
+    await record('新建同级', 0, () => key('F8', 'F8', 119));
+    await record('变成上一条的子项', 0, () => key('F9', 'F9', 120));
+    await K.esc();
+    const n = Object.keys(await db()).length;
+    await dbl(...at(await R('B')));
+    await K.tab();
+    const calm = [(await db()).B.parentId, await $('document.activeElement.dataset.editor')];
+    await K.enter(M.alt);
+    const saved = [await editing(), Object.keys(await db()).length - n];
+    await dbl(...at(await R('B')));
+    await key('F9', 'F9', 120);
+    const into = (await db()).B.parentId;
+    await key('F8', 'F8', 119);
+    await type('接着写的');
+    await K.enter();
+    const next = Object.values(await db()).find((x) => x.title === '接着写的')?.parentId;
+    await K.f1();
+    const says = await json(`[...document.querySelectorAll('.help-sub + .help-rows dt')].map((e) => e.textContent)`);
+    await K.esc();
+    return [same(calm, [null, 'B']) && same(saved, [null, 0]) && into === 'A' && next === 'A' && same(says, ['Enter', 'F8', 'F9', 'Shift+Enter', 'Esc', '`']), { calm, saved, into, next, says }];
+  });
+  // ── 画布漫游、滚轮 ──
+  c('G10', '画布漫游：关掉就不动；换一个键、换快慢都马上管用；恢复默认', async () => {
+    const go = async (code, ms = 240) => {
+      // 走到头就停：每次都从今天开始，往右边走（上下没多远就到头了；日子要够多，不然也到头）
+      await K.home();
+      await wait(500);
+      const a = await todayOff();
+      await holdKey(code, ms);
+      const b = await todayOff();
+      return [b[0] - a[0], b[1] - a[1]];
+    };
+    const out = { on: await go('KeyD') };
+    await setPage('画布漫游');
+    await tap(`${setRow('画布漫游')}.querySelector('[role="switch"]')`);
+    await K.esc();
+    out.off = await go('KeyD');
+    await setPage('画布漫游');
+    await tap(`${setRow('画布漫游')}.querySelector('[role="switch"]')`);
+    await tap(`document.querySelector('${SET} .cap.panRight button')`, 150);
+    await key('e', 'KeyE', 69, 0, 'e');
+    await tap(setBtn('快慢', '快'));
+    await K.esc();
+    out.old = await go('KeyD');
+    out.fast = await go('KeyE');
+    await setPage('画布漫游');
+    await tap(setBtn('恢复默认', '恢复'));
+    const { keys, pace, roam } = await kept();
+    await K.esc();
+    out.back = await go('KeyD');
+    return [out.on[0] < -60 && same(out.off, [0, 0]) && same(out.old, [0, 0]) && out.fast[0] < out.on[0] * 1.3 && out.back[0] < -60 && !Object.keys(keys ?? {}).length && pace === 'mid' && roam, { ...out, keys, pace, roam }];
+  }, [2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((n) => node({ id: `R${n}`, title: `往后第${n}天`, date: day(n) })));
+  c('G11', '滚轮三种用法：缩放、上下、左右，直接滚选哪种，占着的那一处就和它对调；触控板捏合一直是缩放', async () => {
+    const zoom = () => $(`document.querySelector('button.tool.zoom').textContent`);
+    const roll = async (modifiers = 0, deltaY = 100) => {
+      await K.home();
+      await wait(500);
+      const [a, z] = [await todayOff(), await zoom()];
+      await mouse('mouseWheel', vp.l + vp.w / 2, vp.t + vp.h / 2, { deltaX: 0, deltaY, modifiers });
+      await wait(500);
+      const [b, y] = [await todayOff(), await zoom()];
+      const what = y !== z ? '缩放' : b[0] !== a[0] ? '左右' : b[1] !== a[1] ? '上下' : '没动';
+      await K.ctrl('0');
+      await wait(300);
+      return what;
+    };
+    const three = async () => {
+      const out = [await roll()];
+      await withCtrl(async () => out.push(await roll(M.ctrl)));
+      // 捏合是小幅的，键盘上没按着 Ctrl
+      return [...out, await roll(M.shift), await roll(M.ctrl, 20)];
+    };
+    const pick = async (text) => {
+      await setPage('画布漫游');
+      await tap(setBtn('直接滚', text));
+      await K.esc();
+    };
+    const seen = [await three()];
+    await pick('缩放画面');
+    seen.push(await three());
+    await pick('左右移动');
+    seen.push(await three());
+    await setPage('画布漫游');
+    await tap(setBtn('恢复默认', '恢复'));
+    const { wheel } = await kept();
+    await K.esc();
+    return [same(seen, [['上下', '缩放', '左右', '缩放'], ['缩放', '上下', '左右', '缩放'], ['左右', '上下', '缩放', '缩放']]) && same(wheel, { plain: 'y', ctrl: 'zoom', shift: 'x' }), { seen, wheel }];
+  });
+  c('G12', '漫游那一页的小画布：滚轮、按住 W 都能当场试，后面的真画布不动', async () => {
+    await setPage('画布漫游');
+    const was = await world();
+    const small = () => $(`document.querySelector('${SET} .try g').getAttribute('transform')`);
+    const p = await spot(`document.querySelector('${SET} .try')`);
+    const seen = [await small()];
+    await mouse('mouseWheel', ...p, { deltaX: 0, deltaY: 100 });
+    await wait(500);
+    seen.push(await small());
+    await holdKey('KeyW', 200);
+    seen.push(await small());
+    await K.esc();
+    return [new Set(seen).size === 3 && was === (await world()), seen];
+  });
+
+  // ── 进场、退场 ──
+  /** 一边做一边每帧记下：这几张卡片（. 开头的是选择器）在哪、多透明，退场的影子有哪些、在哪、多透明 */
+  const film = async (ids, fn, ms = 520) => {
+    await $(`(() => {
+      window.__f = [];
+      const at = (e) => { if (!e) return null; const r = e.getBoundingClientRect(); return [Math.round(r.left * 10) / 10, Math.round(r.top * 10) / 10, Number(Number(getComputedStyle(e).opacity).toFixed(2))]; };
+      const f = () => {
+        if (!window.__f) return;
+        const o = { turn: document.documentElement.dataset.turn ?? null, out: [...document.querySelectorAll('[data-out]')].map((e) => [e.classList[0] ?? e.tagName, ...at(e)]) };
+        for (const id of ${JSON.stringify(ids)}) o[id] = at(document.querySelector(id[0] === '.' ? id : '.canvas .node[data-node-id="' + id + '"]'));
+        window.__f.push(o);
+        requestAnimationFrame(f);
+      };
+      requestAnimationFrame(f);
+      return 1;
+    })()`);
+    await fn();
+    await wait(ms);
+    return json(`(() => { const t = window.__f; window.__f = null; return t; })()`);
+  };
+  /** 一路上的位置（同一处只算一次）、最大的一步占全程多少 */
+  const way = (t, id, k = 1) => {
+    const v = t.map((o) => o[id]?.[k]).filter((x) => x !== undefined);
+    const whole = Math.abs(v.at(-1) - v[0]);
+    return { from: v[0], to: v.at(-1), stops: new Set(v).size, leap: whole ? Math.max(...v.slice(1).map((x, i) => Math.abs(x - v[i]))) / whole : 0 };
+  };
+  const shades = (t, kind = 'node') => t.map((o) => o.out.find((x) => x[0] === kind)).filter(Boolean);
+  const clean = (t) => t.at(-1).out.length === 0;
+  c('V1', '删除：删掉的在原处淡掉，别的滑过去补上，走完不留影子；撤销反过来', async () => {
+    await click(...at(await R('B')));
+    const was = await R('B');
+    const t = await film(['C'], () => K.del());
+    const [gone, c1] = [shades(t), way(t, 'C')];
+    const u = await film(['B', 'C'], () => K.ctrl('z'));
+    const c2 = way(u, 'C');
+    const seen = u.map((o) => o.B?.[2]).filter((x) => x !== undefined);
+    const fades = gone.length > 3 && gone.every((g, i) => !i || g[3] <= gone[i - 1][3]) && gone.at(-1)[3] < 0.3 && gone.every((g) => Math.abs(g[2] - was.y) < 6);
+    return [fades && c1.stops > 4 && c1.leap < 0.8 && Math.abs(c2.to - c1.from) < 1 && c2.stops > 4 && seen[0] < 0.6 && seen.at(-1) === 1 && clean(t) && clean(u), { gone: gone.map((g) => g[3]), c1, c2, seen, left: [t.at(-1).out, u.at(-1).out] }];
+  });
+  c('V2', '折叠：子项收进父节点里；展开：从父节点里出来', async () => {
+    await click(...at(await R('A')));
+    const [a, k] = [await R('A'), await R('A1')];
+    const t = await film(['A1', 'B'], () => key('ArrowUp', 'ArrowUp', 38, M.ctrl));
+    const gone = shades(t);
+    const u = await film(['A1', 'B'], () => key('ArrowDown', 'ArrowDown', 40, M.ctrl));
+    const back = way(u, 'A1');
+    const near = (y) => Math.abs(y - a.y) < Math.abs(k.y - a.y) * 0.4;
+    return [gone.length > 3 && near(gone.at(-1)[2]) && gone.at(-1)[3] < 0.3 && back.stops > 4 && Math.abs(back.from - a.y) < Math.abs(k.y - a.y) && Math.abs(back.to - k.y) < 1 && way(t, 'B').leap < 0.8 && clean(t) && clean(u), { a: a.y, k: k.y, gone: gone.map((g) => g.slice(2)), back, b: way(t, 'B') }];
+  });
+  c('V3', '走到一半又改了：连着删三个、马上撤销三次，停在原处，不留影子', async () => {
+    const ids = ['A', 'B', 'C', 'D', 'F'];
+    const spots = async () => JSON.stringify(await Promise.all(ids.map(async (id) => { const r = await R(id); return r && [Math.round(r.x), Math.round(r.y)]; })));
+    const was = await spots();
+    const quick = (k, code, vk, modifiers = 0) => cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: k, code, windowsVirtualKeyCode: vk, modifiers }).then(() => cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: k, code, windowsVirtualKeyCode: vk, modifiers }));
+    const t = await film([], async () => {
+      for (const id of ['B', 'C', 'A']) {
+        await click(...at(await R(id)), { after: 0 });
+        await quick('Delete', 'Delete', 46);
+        await wait(50);
+      }
+      for (let i = 0; i < 3; i++) {
+        await quick('z', 'KeyZ', 90, M.ctrl);
+        await wait(40);
+      }
+    }, 700);
+    const now = await spots();
+    return [was === now && clean(t) && Object.keys(await db()).length === SEED.length, { was, now, left: t.at(-1).out }];
+  });
+  c('V4', '换页签：去逾期往一边、回来往另一边；连点两次停在后点的；换过去的那页能用', async () => {
+    const tab = (text) => $(`[...document.querySelectorAll('.tab')].find((b) => b.textContent.includes('${text}')).click()`);
+    const kinds = (t) => [...new Set(t.map((o) => o.turn).filter(Boolean))].join();
+    const go = kinds(await film([], () => tab('逾期')));
+    const there = await json(`[...document.querySelectorAll('.node[data-node-id]')].map((e) => e.dataset.nodeId)`);
+    await click(...at(await R('O')));
+    const picked = await selected();
+    const back = kinds(await film([], () => tab('时间轴')));
+    await tab('逾期');
+    await tab('时间轴');
+    await wait(600);
+    const last = [await $(`document.querySelector('.tab.on, .tab[aria-selected="true"], .tab.active')?.textContent ?? null`), !!(await R('B')), await $(`document.documentElement.dataset.turn ?? null`)];
+    return [go === 'next' && back === 'prev' && there.join() === 'O' && picked.join() === 'O' && last[1] && last[2] === null, { go, back, there, picked, last }];
+  });
+  c('V5', '菜单、搜索、月历、速查、快填、多选条、设置：关掉时淡出，影子点不到，走完就没了', async () => {
+    const esc = () => K.esc();
+    const sets = [
+      ['ctxmenu', async () => click(...at(await R('A')), { button: 'right' }), esc],
+      ['search-pop', () => K.ctrl('f'), esc],
+      ['calendar', () => tap(`document.querySelector('.month-label')`), () => tap(`document.querySelector('.month-label')`, 100)],
+      ['help-backdrop', () => K.f1(), esc],
+      ['attrs', async () => (await click(...at(await R('B'))), await K.tick()), esc],
+      ['selbar', async () => (await click(...at(await R('A'))), await click(...at(await R('B')), { button: 'right', modifiers: M.shift })), async () => (await click(...BLANK, { after: 60 }))],
+      ['settings-veil', () => gear(), esc],
+    ];
+    const bad = [];
+    for (const [kind, open, shut] of sets) {
+      await open();
+      await wait(200);
+      const on = await $(`!!document.querySelector('.${kind}:not([data-out])')`);
+      const t = await film([], shut, 300);
+      const s = shades(t, kind);
+      const reach = await $(`document.querySelectorAll('.${kind}').length`);
+      if (!on || s.length < 3 || s.at(-1)[3] > 0.5 || reach || !clean(t)) bad.push([kind, on, s.map((x) => x[3]), reach, t.at(-1).out]);
+      await K.esc();
+    }
+    return [!bad.length, bad];
+  });
+  c('V6', '拖到未定清单：手里那张飞进那一行；清单多一行、少一行，高度慢慢变', async () => {
+    const tall = () => $(`Math.round(document.querySelector('.panel').getBoundingClientRect().height)`);
+    const h0 = await tall();
+    const p = await spot(`document.querySelector('.panel .u-row')`);
+    const t = await film([], async () => drag(at(await R('B')), p, { after: 0 }), 600);
+    const fly = shades(t);
+    const [h1, row] = [await tall(), await $(`!!document.querySelector('.panel .u-row[data-id="B"]')`)];
+    await K.ctrl('z');
+    await wait(400);
+    return [fly.length > 3 && row && h1 > h0 && (await tall()) === h0 && clean(t) && (await db()).B.date === T, { fly: fly.length, row, h: [h0, h1, await tall()], left: t.at(-1).out }];
+  });
+  c('V7', '月历：翻到哪个月都是六行、不变高；前后两个月的日子灰着，也点得了', async () => {
+    await tap(`document.querySelector('.month-label')`);
+    const cal = () => json(`(() => { const c = document.querySelector('.calendar:not([data-out])'); const p = c.querySelector('.cal-page:not([data-out])') ?? c; return { h: Math.round(c.getBoundingClientRect().height), n: p.querySelectorAll('.cal-day').length, other: p.querySelectorAll('.cal-day.other').length }; })()`);
+    const seen = [];
+    for (let i = 0; i < 4; i++) {
+      await tap(`document.querySelector('.calendar [aria-label="下个月"]')`, 320);
+      seen.push(await cal());
+    }
+    const day1 = await $(`document.querySelector('.calendar .cal-page:not([data-out]) .cal-day.other')?.getAttribute('aria-label')`);
+    await tap(`document.querySelector('.calendar .cal-page:not([data-out]) .cal-day.other')`, 900);
+    const there = await $(`!!document.querySelector('.pill[data-date="${day1}"]')`);
+    return [seen.every((s) => s.n === 42 && s.other > 0 && s.h === seen[0].h) && /^\d{4}-\d\d-\d\d$/.test(day1) && there, { seen, day1, there }];
+  });
+  c('V8', '系统里开了「减少动画」：删除、折叠、开合面板都只淡，不挪', async () => {
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    const spots = (t, id) => new Set(t.map((o) => o[id]).filter(Boolean).map((x) => `${x[0]},${x[1]}`)).size;
+    await click(...at(await R('B')));
+    const del = await film(['C'], () => K.del());
+    await click(...at(await R('A')));
+    const fold = await film(['C'], () => key('ArrowUp', 'ArrowUp', 38, M.ctrl));
+    await K.ctrl('f');
+    const pop = await film([], () => K.esc());
+    const still = (t, kind) => new Set(shades(t, kind).map((x) => `${x[1]},${x[2]}`)).size;
+    const kinds = [...new Set(del.flatMap((o) => o.out.map((x) => x[0])))];
+    await cdp.send('Emulation.setEmulatedMedia', { features: [] });
+    return [spots(del, 'C') <= 2 && spots(fold, 'C') <= 2 && still(del, 'shades') === 1 && shades(pop, 'search-pop').length > 2 && still(pop, 'search-pop') === 1 && clean(del) && clean(fold), { del: spots(del, 'C'), fold: spots(fold, 'C'), kinds, shade: still(del, 'shades'), pop: shades(pop, 'search-pop') }];
+  });
+
+  // ── 未定靠在哪 ──
+  const DOCKS = { 左上: 'tl', 上边: 't', 右上: 'tr', 左边: 'l', 右边: 'r', 左下: 'bl', 下边: 'b', 右下: 'br' };
+  /** 未定（不管是哪种样子）在画布的哪里：靠着的那几边离边 16，居中的两边一样 */
+  const docked = () => json(`(() => { const o = document.querySelector('.canvas').getBoundingClientRect(); const e = document.querySelector('.docked'); const r = e.getBoundingClientRect(); return { l: Math.round(r.left - o.left), t: Math.round(r.top - o.top), r: Math.round(o.right - r.right), b: Math.round(o.bottom - r.bottom), w: Math.round(r.width), h: Math.round(r.height) }; })()`);
+  const isAt = (d, at) =>
+    Math.min(d.l, d.t, d.r, d.b) >= 15 &&
+    (at.includes('l') ? d.l === 16 : at.includes('r') ? d.r === 16 : Math.abs(d.l - d.r) <= 1) &&
+    (at.includes('t') ? d.t === 16 : at.includes('b') ? d.b === 16 : Math.abs(d.t - d.b) <= 1);
+  /** 两个东西叠着吗（都在的时候） */
+  const overlap = (a, b) => $(`(() => { const [a, b] = ['${a}', '${b}'].map((x) => [...document.querySelectorAll(x)].find((e) => !e.closest('[data-out]'))?.getBoundingClientRect()); return !!a && !!b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top; })()`);
+  const dockAt = () => $(`JSON.parse(localStorage.getItem('lifeline.settings')).dock ?? 'tr'`);
+  /** 按住标题条（收着的是胶囊）拖过去 */
+  const carry = async (to, o) => drag(await spot(`document.querySelector('.panel-title') ?? document.querySelector('.panel-pill')`), to, o);
+  for (const [id, name, opts, shape] of [['X1', '清单', {}, 'list'], ['X2', '小时间轴', { board: true }, 'big'], ['X3', '胶囊', {}, 'pill']])
+    c(id, `未定靠边（${name}）：默认右上；设置里八个位置点哪里就到哪里，记得住；多选条、提示条都不和它叠着`, async () => {
+      if (shape === 'pill') await tap(`document.querySelector('.panel [aria-label="收起未定面板"]')`, 400);
+      await click(...at(await R('B')));
+      await click(...at(await R('C')), { button: 'right', modifiers: M.shift });
+      const first = [await docked(), await dockAt()];
+      const bad = [];
+      for (const [name, at] of Object.entries(DOCKS)) {
+        await setPage('通用');
+        await tap(`document.querySelector('${SET} .docks [aria-label="${name}"]')`, 450);
+        await K.esc();
+        await K.ctrl('c');
+        const d = await docked();
+        const over = [await overlap('.docked', '.selbar:not(.in-head)'), await overlap('.selbar', '.toast'), await overlap('.docked', '.toast')];
+        const inHead = await $(`!!document.querySelector('.panel-head .selbar')`);
+        if (!isAt(d, at) || over.some(Boolean) || (await dockAt()) !== at || inHead !== (shape === 'big' && at.includes('t'))) bad.push([name, d, over, inHead, await toast()]);
+      }
+      return [isAt(...first) && first[1] === 'tr' && !bad.length, { first, bad }];
+    }, [], opts);
+  c('X4', '小窗里用方向键换：正中间跨过去；换的时候从原来那里滑过去', async () => {
+    await setPage('通用');
+    await tap(`document.querySelector('${SET} .docks [aria-label="上边"]')`, 450);
+    const t = await film(['.docked'], () => key('ArrowDown', 'ArrowDown', 40));
+    const [down, name] = [await dockAt(), await $(`document.activeElement.getAttribute('aria-label')`)];
+    await key('ArrowLeft', 'ArrowLeft', 37);
+    const left = await dockAt();
+    const { stops, leap } = way(t, '.docked');
+    return [down === 'b' && name === '下边' && left === 'bl' && stops > 4 && leap < 0.6, { down, name, left, stops, leap }];
+  });
+  c('X5', '按住标题条拖：松手滑到最近的位置；拖一点点、按 Esc 都回原处；胶囊也能拖，拖完不算点了一下', async () => {
+    const [w, h] = [vp.w, vp.h];
+    const spotSeen = await carry([vp.l + w - 120, vp.t + h - 200], { probe: () => $(`!!document.querySelector('.dock-spot')`) });
+    const a = [await dockAt(), await docked()];
+    const p = await spot(`document.querySelector('.panel-title')`);
+    await drag(p, [p[0] - 60, p[1] - 30]);
+    const b = [await dockAt(), await docked()];
+    await carry([vp.l + 200, vp.t + 60], { probe: () => K.esc() });
+    const c1 = [await dockAt(), await docked()];
+    await tap(`document.querySelector('.panel [aria-label="收起未定面板"]')`, 400);
+    await carry([vp.l + 60, vp.t + h / 2]);
+    const d = [await dockAt(), await docked(), await $(`!!document.querySelector('.panel-pill')`)];
+    await tap(`document.querySelector('.panel-pill')`, 400);
+    const open = await $(`!!document.querySelector('.panel')`);
+    const left = await $(`!!document.querySelector('.dock-spot') || !!document.querySelector('.docked').style.translate`);
+    return [spotSeen && a[0] === 'br' && isAt(a[1], 'br') && b[0] === 'br' && isAt(b[1], 'br') && c1[0] === 'br' && isAt(c1[1], 'br') && d[0] === 'l' && isAt(d[1], 'l') && d[2] && open && !left, { spotSeen, a, b, c1, d, open, left }];
+  });
+  c('X6', '小时间轴改大小：抓没靠着的边、角；居中的两边一起长；双击回到原来', async () => {
+    const out = {};
+    const pull = async (dock, side, dx, dy) => {
+      await setPage('通用');
+      await tap(`document.querySelector('${SET} .docks [data-at="${dock}"]')`, 450);
+      await K.esc();
+      const was = await docked();
+      const g = await spot(`document.querySelector('.panel-grip[data-side="${side}"]')`);
+      await drag(g, [g[0] + dx, g[1] + dy]);
+      const now = await docked();
+      const g2 = await spot(`document.querySelector('.panel-grip[data-side="${side}"]')`);
+      await dbl(...g2);
+      const back = await docked();
+      out[`${dock} ${side}`] = [was, now, back];
+      return [now.w - was.w, now.h - was.h, isAt(now, dock) && same(back, was)];
+    };
+    const got = [await pull('tl', 'right bottom', 50, 30), await pull('br', 'left top', -50, -30), await pull('t', 'left', -40, 0), await pull('l', 'top', 0, -20)];
+    return [same(got, [[50, 30, true], [50, 30, true], [80, 0, true], [0, 40, true]]), { got, out }];
+  }, [], { board: true });
+  for (const [id, dock] of [['X7', 'tl'], ['X8', 'br'], ['X9', 'l']])
+    c(id, `小时间轴靠在${Object.keys(DOCKS).find((k) => DOCKS[k] === dock)}：搜到的那条跳过去，不被它盖住`, async () => {
+      const bad = [];
+      for (const q of ['后天F', '昨天O', '很远的一条']) {
+        await K.ctrl('f');
+        await $(`document.querySelector('.search-pop input').select()`);
+        await type(q);
+        await K.enter();
+        await wait(700);
+        const card = `.node[data-node-id].selected`;
+        if ((await selected()).length !== 1 || (await overlap(card, '.docked')) || !(await $(`(() => { const [r, o] = [document.querySelector('${card}').getBoundingClientRect(), document.querySelector('.canvas').getBoundingClientRect()]; return r.left >= o.left && r.right <= o.right && r.top >= o.top && r.bottom <= o.bottom; })()`))) bad.push([q, await selected(), await docked()]);
+      }
+      return [!bad.length, bad];
+    }, [node({ id: 'FAR', title: '很远的一条', type: 'todo', date: day(60), order: 1 }), node({ id: 'UU', title: '没定的', date: null, order: 5 })], { board: true, dock });
+  c('X10', '逾期很多天，未定在默认的右上：最近几天停在它左边', async () => {
+    await tab('逾期');
+    await wait(400);
+    const info = await json(`(() => { const o = document.querySelector('[data-node-id="O"]')?.getBoundingClientRect(); const p = document.querySelector('.panel').getBoundingClientRect(); return { right: o?.right ?? null, panel: p.left }; })()`);
+    return [info.right !== null && info.right < info.panel, info];
+  }, Array.from({ length: 15 }, (_, i) => node({ id: 'V' + i, title: '很久以前没做完的事', type: 'todo', date: day(-2 - i), order: 1 })));
+
+  // ── 新手教程 ──
+  /** 现在在哪一小步；开场 hello，收尾 bye，没有教程是 null */
+  const act = () => $(`(() => { const e = document.querySelector('.tour'); return e ? (e.dataset.act ?? e.dataset.stage) : null; })()`);
+  const come = async (want, ms = 5000) => {
+    let now;
+    for (const t0 = Date.now(); Date.now() - t0 < ms; await wait(40)) if ((now = await act()) === want) return;
+    throw new Error(`没走到 ${want}，停在 ${now}：${await says()}`);
+  };
+  const says = () => $(`document.querySelector('.tour-say')?.textContent ?? null`);
+  const inTour = (text) => `[...document.querySelectorAll('.tour button')].find((b) => b.textContent.trim() === '${text}')`;
+  const rectOf = (sel) => json(`(() => { const e = document.querySelector('${sel}'); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, cx: r.left + r.width / 2, cy: r.top + r.height / 2 }; })()`);
+  /** 当作没看过，重新打开 */
+  const firstTime = async (settings = {}) => {
+    await refresh(`sessionStorage.setItem('qa.tour', '1'); localStorage.removeItem('lifeline.toured'); localStorage.setItem('lifeline.settings', JSON.stringify({ ...JSON.parse(localStorage.getItem('lifeline.settings')), ...${JSON.stringify(settings)} }))`, `!!document.querySelector('.tour')`);
+    await come('hello', 8000);
+    await settle();
+  };
+  /** 光圈走到位、说明停稳 */
+  const steady = async () => {
+    let last = null;
+    for (let same = 0, t0 = Date.now(); same < 3 && Date.now() - t0 < 3000; await wait(50)) {
+      const now = await $(`['.tour-ring', '.tour-tip'].map((s) => document.querySelector(s).getBoundingClientRect()).map((r) => [r.left, r.top, r.width].map(Math.round)).join()`);
+      same = now === last ? same + 1 : 0;
+      last = now;
+    }
+  };
+  /** 每一步都要成立：说明整个在窗口里，不盖着光圈套住的、要拖过去的 */
+  const fair = async () => {
+    await steady();
+    return json(`(() => {
+      const box = (s) => { const e = document.querySelector(s); return e && !e.hasAttribute('data-off') && e.checkVisibility({ visibilityProperty: true }) ? e.getBoundingClientRect() : null; };
+      const [tip, ring, dock] = ['.tour-tip', '.tour-ring', '.docked'].map(box);
+      const over = (a, b) => !!a && !!b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+      const out = [];
+      if (!tip || tip.left < 0 || tip.top < 44 || tip.right > innerWidth || tip.bottom > innerHeight) out.push('说明出去了');
+      if (over(tip, ring)) out.push('说明盖着光圈');
+      if (over(tip, dock)) out.push('说明盖着未定');
+      return out;
+    })()`);
+  };
+  /** 做对这一小步 */
+  const DO = {
+    hello: () => tap(inTour('开始'), 0),
+    blank: async () => {
+      const r = await rectOf('.tour-ring');
+      await dbl(r.cx, r.cy);
+    },
+    write: async () => {
+      await type('练手一下');
+      await K.enter();
+    },
+    open: () => K.tick(),
+    field: () => tap(`document.querySelector('.attrs [data-line="date"] .q-ctl')`, 100),
+    date: async () => {
+      await type('明天');
+      await K.enter();
+    },
+    pull: async () => {
+      const r = await rectOf('.tour-ring');
+      await drag([r.x + 40, r.cy], [r.x + 100, r.cy + 60], { modifiers: M.ctrl });
+    },
+    name: async () => {
+      await type('它的子项');
+      await K.enter();
+    },
+    go: () => holdKey('KeyD', 2600),
+    home: () => K.space(),
+    drop: async () => {
+      const [r, box] = [await rectOf('.tour-ring'), await rectOf('.docked')];
+      await drag([r.x + 60, r.cy], [box.cx, box.cy]);
+    },
+    place: () => tap(inTour('就放这里'), 0),
+  };
+  const STEPS = Object.keys(DO);
+  /** 一路做到 act 这一小步 */
+  const upTo = async (want) => {
+    for (const s of STEPS) {
+      await come(s);
+      await steady();
+      if (s === want) return;
+      await DO[s]();
+    }
+  };
+  /** 跳着去：一件一件跳过，到了那一件 */
+  const skipTo = async (want) => {
+    await come('hello');
+    await DO.hello();
+    for (const s of ['blank', 'open', 'pull', 'go', 'drop']) {
+      await come(s);
+      await steady();
+      if (s === want) return;
+      await tap(inTour('跳过这步'), 60);
+    }
+  };
+  /** 画布上现在是谁的：自己的、示例的 */
+  const whose = () => json(`(() => { const ids = [...document.querySelectorAll('.node[data-node-id]')].map((e) => e.dataset.nodeId); return [ids.includes('A'), ids.some((x) => x.startsWith('tour-'))]; })()`);
+  const seen = () => $(`localStorage.getItem('lifeline.toured')`);
+
+  c('Y1', '第一次打开：一出来就是铺满窗口的教程，不先闪一下自己的；跳过了就不再出来', async () => {
+    const watch = `new MutationObserver(() => { if (document.querySelector('.node[data-node-id="A"]') && !document.querySelector('.tour')) window.qaFlash = 1; }).observe(document, { childList: true, subtree: true });`;
+    const { result } = await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: watch });
+    await firstTime();
+    const flash = await $(`window.qaFlash ?? null`);
+    await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: result.identifier });
+    const full = await json(`(() => { const r = document.querySelector('.tour').getBoundingClientRect(); return [[r.left, r.top, innerWidth - r.right, innerHeight - r.bottom].every((x) => Math.abs(x) < 1), getComputedStyle(document.querySelector('.topbar')).visibility]; })()`);
+    const first = [await whose(), await $(`document.querySelectorAll('.tour-track li').length`), await seen()];
+    await tap(inTour('跳过'), 900);
+    const gone = [await act(), await whose(), await toast(), await seen(), await $(`getComputedStyle(document.querySelector('.topbar')).visibility`)];
+    await refresh('', `!!document.querySelector('.pill.today')`);
+    await wait(800);
+    const again = await act();
+    return [flash === null && same(full, [true, 'hidden']) && same(first, [[false, true], 5, null]) && same(gone, [null, [true, false], '想再练，设置的「快捷键」里有新手教程', '2', 'visible']) && again === null, { flash, full, first, gone, again }];
+  });
+  c('Y2', '跟着从头做到尾：每做对一步自己往下走，说明不挡着要动手的；练手的一条没进数据，自己的一条没动，选的位置留下了', async () => {
+    await firstTime();
+    const before = JSON.stringify(await db());
+    const [bad, path] = [[], []];
+    for (const s of STEPS) {
+      await come(s);
+      path.push(s);
+      if (s !== 'hello') for (const what of await fair()) bad.push([s, what]);
+      if (s === 'place') await tap(`document.querySelector('.tour-spot[data-at="bl"]')`, 500);
+      await DO[s]();
+      if (JSON.stringify(await db()) !== before) bad.push([s, '写进数据了']);
+    }
+    await come('bye');
+    await tap(inTour('开始用'), 1000);
+    const end = [await act(), await whose(), await dockAt(), await seen(), JSON.stringify(await db()) === before, await $(`document.querySelectorAll('.node[data-node-id]').length >= ${VISIBLE}`)];
+    return [!bad.length && same(end, [null, [true, false], 'bl', '2', true, true]), { bad, end, path }];
+  });
+  c('Y3', '不是这一步该做的都不管用：点一下、点别处、双击别的卡片、右键、滚轮、拖空白、各种快捷键，画面一点没变', async () => {
+    await firstTime();
+    await DO.hello();
+    await come('blank');
+    await steady();
+    const look = async () => [await act(), await world(), await $(`[...document.querySelectorAll('.node[data-node-id]')].map((e) => e.dataset.nodeId + e.className).sort().join()`), await $(`!!document.querySelector('.ctxmenu, .search-pop, .settings-veil, .help, .attrs')`)];
+    const was = await look();
+    const [r, photo] = [await rectOf('.tour-ring'), await R('tour-photo')];
+    const bad = [];
+    const tries = {
+      点一下: () => click(r.cx, r.cy, { after: 600 }),
+      双击别处: () => dbl(vp.l + 200, vp.t + 80),
+      双击别的卡片: () => dbl(photo.cx, photo.cy),
+      右键: () => click(r.cx, r.cy, { button: 'right' }),
+      右键别的卡片: () => click(photo.cx, photo.cy, { button: 'right' }),
+      拖别的卡片: () => drag([photo.cx, photo.cy], [photo.cx + 200, photo.cy + 200]),
+      拖空白: () => drag([r.cx, r.cy], [r.cx + 200, r.cy]),
+      滚轮: () => mouse('mouseWheel', r.cx, r.cy, { deltaX: 0, deltaY: 300 }),
+      放大: () => mouse('mouseWheel', r.cx, r.cy, { deltaX: 0, deltaY: -300, modifiers: M.ctrl }),
+      搜索: () => K.ctrl('f'),
+      撤销: () => K.ctrl('z'),
+      全选: () => K.ctrl('a'),
+      删除: () => K.del(),
+      属性: () => K.tick(),
+      备注: () => K.n(),
+      说明: () => K.f1(),
+      空格: () => K.space(),
+      方向键: () => K.arrow('Right'),
+      漫游: () => holdKey('KeyD', 200),
+      回车: () => K.enter(),
+      Esc: () => K.esc(),
+    };
+    for (const [name, go] of Object.entries(tries)) {
+      await go();
+      await wait(120);
+      const now = await look();
+      if (!same(now, was)) bad.push([name, now.filter((x, i) => !same(x, was[i]))]);
+    }
+    await DO.blank();
+    return [!bad.length && (await act()) === 'write', { bad, now: await act() }];
+  });
+  c('Y4', '做到一半不对：没写字按了回车、日期没改或者认不出来、没按 Ctrl 就拖、半路松了 Ctrl、没拖到未定上，都留在这一步再来', async () => {
+    await firstTime();
+    await upTo('write');
+    await click(vp.l + 100, vp.t + 100);
+    const kept = [await $(`document.activeElement?.tagName`), await act()];
+    await K.enter();
+    await come('blank');
+    await DO.blank();
+    await come('write');
+    await DO.write();
+    await come('open');
+    await K.tick();
+    await come('field');
+    await K.enter();
+    const field = await act();
+    await DO.field();
+    await come('date');
+    await K.enter();
+    const none = await act();
+    await type('啥时候');
+    await K.enter();
+    const odd = [await act(), await $(`document.querySelector('.attrs [data-line="date"] .bad')?.textContent ?? null`)];
+    await K.ctrl('a');
+    await DO.date();
+    await come('pull');
+    await steady();
+    const count = () => $(`document.querySelectorAll('.node[data-node-id]').length`);
+    const [n, r] = [await count(), await rectOf('.tour-ring')];
+    const from = [r.x + 40, r.cy];
+    const id = await $(`document.elementFromPoint(${from}).closest('[data-node-id]')?.dataset.nodeId ?? null`);
+    const spot0 = await R(id);
+    await drag(from, [from[0] + 60, from[1] + 60]);
+    const plain = [await act(), (await count()) - n, same(await R(id), spot0)];
+    await drag(from, [from[0] + 60, from[1] + 60], { modifiers: M.ctrl, upModifiers: 0 });
+    const loose = [await act(), (await count()) - n, same(await R(id), spot0)];
+    await tap(inTour('跳过这步'), 0);
+    await come('go');
+    await tap(inTour('跳过这步'), 0);
+    await come('drop');
+    await steady();
+    const p = await R('tour-photo');
+    await drag([p.cx, p.cy], [p.cx - 260, p.cy + 160]);
+    const missed = [await act(), same(await R('tour-photo'), p)];
+    return [same(kept, ['TEXTAREA', 'write']) && field === 'field' && none === 'date' && same(odd, ['date', '认不出来']) && same(plain, ['pull', 0, true]) && same(loose, ['pull', 0, true]) && same(missed, ['drop', true]), { kept, field, none, odd, plain, loose, missed }];
+  });
+  c('Y5', '哪一小步都能跳过，写到一半、开着面板也接得上；全跳过也能走到头', async () => {
+    await firstTime();
+    const path = [];
+    for (const s of ['write', 'date', 'name', 'home', 'drop']) {
+      const from = { write: 'blank', date: 'open', name: 'pull', home: 'go', drop: 'drop' }[s];
+      for (const x of s === 'write' ? ['hello', ...STEPS.slice(1)] : STEPS.slice(STEPS.indexOf(from))) {
+        await come(x);
+        await steady();
+        if (x === s) break;
+        await DO[x]();
+      }
+      if (s === 'write' || s === 'name') await type('写到一半');
+      await tap(inTour('跳过这步'), 350);
+      path.push([s, await act(), await $(`!!document.querySelector('.attrs, .node.editing')`)]);
+    }
+    await come('bye');
+    await K.enter();
+    await wait(900);
+    const end = [await act(), await whose()];
+    return [same(path, [['write', 'open', false], ['date', 'pull', false], ['name', 'go', false], ['home', 'drop', false], ['drop', 'bye', false]]) && same(end, [null, [true, false]]), { path, end }];
+  });
+  c('Y6', '设置里能再练一遍；练完回到原来的画布、原来的地方，做到一半跳过也是；之前的还能撤销', async () => {
+    await click(...at(await R('B')));
+    await K.x();
+    await drag(BLANK, [BLANK[0] + 130, BLANK[1] - 40]);
+    await mouse('mouseWheel', vp.l + vp.w / 2, vp.t + vp.h / 2, { deltaX: 0, deltaY: 200, modifiers: M.ctrl });
+    await wait(600);
+    const line = await world();
+    await tab('逾期');
+    await settle();
+    const was = await world();
+    const start = async () => {
+      await setPage('快捷键');
+      await tap(setBtn('新手教程', '再练一遍'), 100);
+      await come('hello');
+      return [await setOn(), await whose()];
+    };
+    const a = await start();
+    await upTo('date');
+    await type('后天');
+    await tap(inTour('跳过教程'), 1000);
+    const mid = [await act(), await $(`document.querySelector('.tab.active')?.textContent.slice(0, 2)`), (await world()) === was];
+    await tab('时间轴');
+    await settle();
+    const back = (await world()) === line;
+    const b = await start();
+    await skipTo('drop');
+    await tap(inTour('跳过这步'), 0);
+    await come('bye');
+    await tap(inTour('开始用'), 1000);
+    const end = [await act(), (await world()) === line, (await db()).B.status];
+    await K.ctrl('z');
+    await wait(300);
+    const undone = (await db()).B.status;
+    return [same([a, b], [[false, [false, true]], [false, [false, true]]]) && same(mid, [null, '逾期', true]) && back && same(end, [null, true, 'done']) && undone === 'todo', { a, mid, back, b, end, undone, line }];
+  });
+  c('Y7', '改过快捷键，教程里说的跟着变，按新的才管用；没有键的、关了漫游的不教', async () => {
+    const dots = () => $(`document.querySelectorAll('.tour-track li').length`);
+    await firstTime({ keys: { attrs: ['F2'], today: ['Home'] }, roam: false });
+    const n = await dots();
+    await skipTo('open');
+    const say = await says();
+    await K.tick();
+    const old = await act();
+    await K.f2();
+    await come('field');
+    await tap(inTour('跳过这步'), 0);
+    await come('pull');
+    await tap(inTour('跳过这步'), 0);
+    await come('drop');
+    await firstTime({ keys: { attrs: [] }, roam: true });
+    const none = await dots();
+    await DO.hello();
+    await come('blank');
+    await tap(inTour('跳过这步'), 0);
+    await come('pull');
+    return [n === 4 && say === '按 F2 打开它的属性' && old === 'open' && none === 4, { n, say, old, none }];
+  });
+  c('Y8', '教程里选未定放哪：八个地方都点得到，它就过去；方向键、拖标题条也行；大小窗口里说明都不盖着它', async () => {
+    await firstTime();
+    await skipTo('drop');
+    await DO.drop();
+    await come('place');
+    const bad = [];
+    for (const small of [false, true]) {
+      if (small) await cdp.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 560, deviceScaleFactor: 0, mobile: false });
+      await wait(200);
+      for (const [name, at] of Object.entries(DOCKS)) {
+        if ((await dockAt()) !== at) await tap(`document.querySelector('.tour-spot[data-at="${at}"]')`, 450);
+        const [d, off] = [await docked(), await fair()];
+        // 露出来的就是它：点它自己不会点到盖子
+        const open = await $(`(() => { const r = document.querySelector('.docked').getBoundingClientRect(); return !!document.elementFromPoint(r.left + r.width / 2, r.top + 20).closest('.docked'); })()`);
+        if (!isAt(d, at) || off.length || !open || (await dockAt()) !== at) bad.push([small, name, d, off, open]);
+      }
+    }
+    await cdp.send('Emulation.clearDeviceMetricsOverride');
+    await wait(300);
+    await tap(`document.querySelector('.tour-spot[data-at="t"]')`, 450);
+    await key('ArrowDown', 'ArrowDown', 40);
+    const down = await dockAt();
+    await wait(400);
+    await carry([vp.l + vp.w - 120, vp.t + vp.h - 120]);
+    const pulled = await dockAt();
+    await K.enter();
+    await come('bye');
+    await K.enter();
+    await wait(900);
+    const end = [await act(), await dockAt(), isAt(await docked(), 'br')];
+    return [!bad.length && down === 'b' && pulled === 'br' && same(end, [null, 'br', true]), { bad, down, pulled, end }];
+  });
+  c('Y9', '走过去那步：拖画布、滚轮也算；走过头了会说往回走；窗口变了大小，光圈跟着走', async () => {
+    await firstTime();
+    await skipTo('go');
+    const side = () => $(`document.querySelector('.tour-way')?.dataset.side ?? null`);
+    const first = [await side(), await says()];
+    // 一下子甩过头
+    for (let i = 0; i < 6; i++) await mouse('mouseWheel', vp.l + vp.w / 2, vp.t + 80, { deltaX: 0, deltaY: 900, modifiers: M.shift });
+    await wait(700);
+    const over = [await act(), await side(), await says()];
+    if (over[0] === 'go') await holdKey('KeyA', 2600);
+    await come('home');
+    await drag([vp.l + 200, vp.t + 90], [vp.l + 400, vp.t + 90]);
+    const still = await act();
+    await K.space();
+    await come('drop');
+    await steady();
+    const near = async () => {
+      const [r, p] = [await rectOf('.tour-ring'), await R('tour-photo')];
+      return Math.abs(r.cx - p.cx) < 2 && Math.abs(r.cy - p.cy) < 2;
+    };
+    const a = await near();
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 960, height: 600, deviceScaleFactor: 0, mobile: false });
+    await wait(400);
+    const [b, off] = [await near(), await fair()];
+    await cdp.send('Emulation.clearDeviceMetricsOverride');
+    await wait(300);
+    return [first[0] === 'right' && first[1] === '按住 D 往右走' && (over[0] === 'home' || (over[1] === 'left' && over[2] === '按住 A 往回走')) && still === 'home' && a && b && !off.length, { first, over, still, a, b, off }];
+  });
+  c('Y10', '教程开着刷新了、开着的时候自己的数据变了：都没丢，下次还是从头来', async () => {
+    await firstTime();
+    await upTo('pull');
+    const before = JSON.stringify(await db());
+    await refresh('', `!!document.querySelector('.tour')`);
+    await come('hello', 8000);
+    const again = [await seen(), await whose(), JSON.stringify(await db()) === before];
+    await tap(inTour('跳过'), 900);
+    await dbl(...at(await R('A')));
+    await type('练完改的');
+    await K.enter();
+    await wait(300);
+    const now = (await db()).A.title;
+    return [same(again, [null, [false, true], true]) && now === '节点A练完改的', { again, now }];
+  });
+  c('Y11', '减少动画：不演手、不走来走去，照样一步步做到头', async () => {
+    await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    try {
+      await firstTime();
+      await DO.hello();
+      await come('blank');
+      await wait(1600);
+      const hand = await $(`Number(document.querySelector('.tour-hand').style.opacity)`);
+      const spots = new Set();
+      await DO.blank();
+      await come('write');
+      for (let i = 0; i < 8; i++) spots.add(await $(`document.querySelector('.tour-ring').getBoundingClientRect().left.toFixed(0)`)) && (await wait(30));
+      await DO.write();
+      for (const s of STEPS.slice(STEPS.indexOf('open'))) {
+        await come(s);
+        await steady();
+        await DO[s]();
+      }
+      await come('bye');
+      await tap(inTour('开始用'), 700);
+      return [hand === 0 && spots.size === 1 && same([await act(), await whose()], [null, [true, false]]), { hand, spots: [...spots], end: await act() }];
+    } finally {
+      await cdp.send('Emulation.setEmulatedMedia', { features: [] });
+    }
+  });
+  c('Y12', '全用键盘：Tab 到「跳过这步」按回车跳过，焦点不留在上面，下一步按的键照常管用', async () => {
+    const on = () => $(`document.activeElement?.closest('.tour')?.className && document.activeElement.textContent.trim()`);
+    const skip = async () => {
+      await steady();
+      await K.tab();
+      const was = await on();
+      await K.enter();
+      return was;
+    };
+    await firstTime();
+    await K.enter();
+    await come('blank');
+    const got = [await skip()];
+    await come('open');
+    await steady();
+    got.push(await on());
+    await K.tab();
+    got.push(await on());
+    await K.tick();
+    await come('field');
+    await tap(inTour('跳过这步'), 0);
+    await come('pull');
+    got.push(await skip());
+    await come('go');
+    await steady();
+    got.push(await on());
+    await DO.go();
+    await come('home');
+    await steady();
+    await K.space();
+    await come('done', 1500);
+    await come('drop');
+    return [same(got, ['跳过这步', null, '跳过这步', '跳过这步', null]), got];
+  });
+  c('Y13', '挑位置、收尾这两屏：光标不小心在底下的输入框里，按回车照样往下走，没在未定里多写一条', async () => {
+    await firstTime();
+    await skipTo('drop');
+    await DO.drop();
+    const count = () => $(`document.querySelectorAll('.docked [data-node-id], .docked .u-row').length`);
+    const got = [];
+    for (const s of ['place', 'bye']) {
+      await come(s);
+      await wait(300);
+      const had = await count();
+      await $(`document.querySelector('.panel-input').focus()`);
+      await K.enter();
+      await wait(200);
+      got.push([await act() !== s || (await $(`document.querySelector('.tour')?.dataset.stage`)) === 'out', s === 'bye' || (await count()) === had]);
+    }
+    await wait(900);
+    return [got.flat().every(Boolean) && (await act()) === null && (await seen()) === '2', { got, act: await act(), seen: await seen() }];
+  });
+
   // ── 跑 ──
   for (const [i, t] of cases.entries()) {
     if (only && !only.has(t.id)) continue;
@@ -1800,7 +3264,7 @@ try {
     let ok = false;
     let detail;
     try {
-      await reset(t.extra);
+      await reset(t.extra, t.opts);
       [ok, detail] = await t.fn();
     } catch (err) {
       detail = { error: String(err?.message ?? err) };
@@ -1810,7 +3274,7 @@ try {
   }
   await cdp.send('Page.captureScreenshot', { format: 'png' }).then((r) => writeFileSync(join(tmpdir(), `lifeline-qa-last${part ? '-' + part[1] : ''}.png`), Buffer.from(r.result.data, 'base64')));
   // 正常关窗口退出：-wal 应该并回主库、清空
-  if (!only) {
+  if (!only && !page) {
     await cdp.evaluate(`window.__TAURI_INTERNALS__.invoke('plugin:window|close', { label: 'main' })`).catch(() => {});
     const exited = await new Promise((res) => {
       const t = setTimeout(() => res(false), 8000);
@@ -1832,11 +3296,8 @@ try {
 } finally {
   app.kill();
   await wait(800);
-  try {
-    rmSync(dataDir, { recursive: true, force: true });
-  } catch {
-    /* WebView2 还没完全退出 */
-  }
+  sweep(dataDir);
+  done();
 }
 const bad = results.filter((r) => !r.ok);
 console.log(`\n共 ${results.length} 组，通过 ${results.length - bad.length}，不通过 ${bad.length}`);

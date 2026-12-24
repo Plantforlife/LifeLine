@@ -9,6 +9,12 @@ body,
   margin: 0;
 }
 
+/* 触控板往左右滑是挪画布，不是后退 */
+html,
+body {
+  overscroll-behavior: none;
+}
+
 body {
   font-family: var(--font);
   font-size: 13px;
@@ -37,6 +43,11 @@ kbd {
   background: var(--raised-2);
   border-radius: 4px;
   box-shadow: inset 0 0 0 1px var(--hairline), inset 0 -1px 0 rgba(0, 0, 0, 0.25);
+}
+
+/* 反引号：放大，往下挪；键帽大小不变，不会把那一行顶歪 */
+kbd > .tick {
+  transform: translateY(0.36em) scale(1.7);
 }
 
 .app {
@@ -186,22 +197,6 @@ kbd {
   font-variant-numeric: tabular-nums;
 }
 
-.settings-wrap {
-  position: relative;
-}
-
-.menu-pop {
-  position: absolute;
-  right: 0;
-  top: 40px;
-  width: 280px;
-  padding: 12px;
-  background: var(--card);
-  border-radius: 12px;
-  box-shadow: inset 0 0 0 1px var(--hairline), inset 0 1px 0 var(--highlight), var(--shadow-pop);
-  animation: rise 180ms var(--ease);
-}
-
 .check-row {
   display: flex;
   align-items: center;
@@ -211,23 +206,6 @@ kbd {
 
 .check-row input {
   accent-color: var(--accent);
-}
-
-.menu-info {
-  margin-top: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--hairline);
-  font-size: 12px;
-  color: var(--text-2);
-}
-
-.menu-info .path {
-  margin-top: 4px;
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--text-3);
-  word-break: break-all;
-  user-select: text;
 }
 
 .winctl {
@@ -270,6 +248,8 @@ kbd {
   overflow: hidden;
   background: var(--page);
   touch-action: none;
+  /* 刚打开：读完数据淡进来，不是啪地一下出来一整屏 */
+  animation: fade-in 320ms var(--ease);
 }
 
 .canvas.panning {
@@ -650,7 +630,10 @@ kbd {
   pointer-events: none;
 }
 
+/* 画在最上面一层：拖进、拖出未定面板都看得见 */
 .node.ghost {
+  z-index: 18;
+  transform-origin: 0 0;
   pointer-events: none;
   border-image-source: none;
   box-shadow: inset 0 0 0 1px var(--accent-ring), inset 0 1px 0 var(--highlight), var(--shadow-lift);
@@ -669,13 +652,12 @@ kbd {
   gap: 8px;
   height: 28px;
   padding: 0 10px 0 6px;
-  transform: translate(16px, 16px);
   white-space: nowrap;
   font-size: 12px;
   color: var(--text);
   background: var(--raised);
   border-radius: 8px;
-  box-shadow: inset 0 0 0 1px var(--hairline), inset 0 1px 0 var(--highlight), var(--shadow-pop);
+  box-shadow: inset 0 0 0 1px var(--hairline-2), inset 0 1px 0 var(--highlight), var(--shadow-pop);
   pointer-events: none;
 }
 
@@ -691,55 +673,8 @@ kbd {
   pointer-events: none;
 }
 
-/* ── 属性浮层 ─────────────────────────── */
-
-.popover {
-  position: absolute;
-  z-index: 24;
-  padding: 12px 16px;
-  background: var(--card);
-  border-radius: 14px;
-  box-shadow: inset 0 0 0 1px var(--hairline), inset 0 1px 0 var(--highlight), var(--shadow-pop);
-  animation: rise 180ms var(--ease);
-}
-
-.pop-title {
-  width: 100%;
-  padding: 4px 0 12px;
-  font: inherit;
-  font-size: 15px;
-  font-weight: 500;
-  line-height: 22px;
-  color: var(--text);
-  background: transparent;
-  border: 0;
-  outline: 0;
-  resize: none;
-  overflow: hidden;
-  user-select: text;
-}
-
-.field {
-  display: grid;
-  grid-template-columns: 48px 1fr;
-  align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  border-top: 1px solid var(--hairline);
-}
-
-.field > label {
-  font-size: 12px;
-  color: var(--text-3);
-}
-
-.field .row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .seg {
+  position: relative;
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: 1fr;
@@ -750,7 +685,23 @@ kbd {
   box-shadow: inset 0 0 0 1px var(--hairline);
 }
 
+/* 选中的底色：从旧的滑到新的（几个、第几个由组件给） */
+.seg-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc((100% - 4px - (var(--n) - 1) * 2px) / var(--n));
+  background: var(--raised-2);
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px var(--hairline), inset 0 1px 0 var(--highlight);
+  transform: translateX(calc(var(--at) * (100% + 2px)));
+  transition: transform 240ms var(--ease), opacity 140ms var(--ease);
+  pointer-events: none;
+}
+
 .seg button {
+  position: relative;
   min-width: 0;
   height: 24px;
   display: inline-flex;
@@ -773,46 +724,70 @@ kbd {
 
 .seg button.on {
   color: var(--text);
+}
+
+.seg button:focus-visible {
+  outline: 1.5px solid var(--accent-ring);
+  outline-offset: -1px;
+}
+
+/* 开关 */
+.switch {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  padding: 0;
   background: var(--raised-2);
-  box-shadow: inset 0 0 0 1px var(--hairline), inset 0 1px 0 var(--highlight);
-}
-
-.popover input[type="date"],
-.popover input[type="time"],
-.popover select,
-.popover input[type="number"] {
-  height: 28px;
-  padding: 0 8px;
-  font: inherit;
-  font-size: 12px;
-  color: var(--text);
-  background: var(--raised);
   border: 0;
-  border-radius: 8px;
-  outline: 0;
-  box-shadow: inset 0 0 0 1px var(--hairline);
-  user-select: text;
+  border-radius: 10px;
+  box-shadow: inset 0 0 0 1px var(--hairline-2);
+  transition: background-color 200ms var(--ease);
 }
 
-/* 还没填的日期、时刻：占位的「年/月/日」淡一点 */
-.popover input.blank:not(:focus) {
-  color: var(--text-3);
+/* 点的范围比看着的大 */
+.switch::before {
+  position: absolute;
+  inset: -10px -6px;
+  content: "";
 }
 
-.popover input:focus-visible,
-.popover select:focus-visible {
-  box-shadow: inset 0 0 0 1px var(--accent-ring), 0 0 0 3px var(--accent-soft);
+.switch i {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  background: var(--text-2);
+  border-radius: 7px;
+  transition: transform 240ms var(--ease), width 240ms var(--ease), background-color 200ms var(--ease);
 }
 
-.pop-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 40px;
-  border-top: 1px solid var(--hairline);
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--text-3);
+.switch:active i {
+  width: 18px;
+}
+
+.switch[aria-checked="true"] {
+  background: var(--accent);
+}
+
+.switch[aria-checked="true"] i {
+  background: #ffffff;
+  transform: translateX(16px);
+}
+
+.switch[aria-checked="true"]:active i {
+  transform: translateX(12px);
+}
+
+.switch:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 2px;
+}
+
+.icon-btn.on {
+  color: var(--text);
+  background: var(--raised-2);
 }
 
 .link-btn {
@@ -844,18 +819,11 @@ kbd {
   padding: 4px;
   background: var(--card);
   border-radius: 12px;
-  box-shadow: inset 0 0 0 1px var(--hairline), inset 0 1px 0 var(--highlight), var(--shadow-pop);
+  box-shadow: inset 0 0 0 1px var(--hairline-2), inset 0 1px 0 var(--highlight), var(--shadow-pop);
   overflow-y: auto;
   overscroll-behavior: contain;
   /* 从点的地方长出来（transform-origin 由组件按点击位置给） */
-  animation: menu-in 160ms var(--ease);
-}
-
-@keyframes menu-in {
-  from {
-    opacity: 0;
-    transform: scale(0.96);
-  }
+  animation: pop-in 160ms var(--ease);
 }
 
 .menu-item-btn {
@@ -911,21 +879,21 @@ kbd {
   position: fixed;
   left: 50%;
   bottom: 24px;
-  /* 比菜单、快填、属性浮层低：刚打开的东西不该被提示条挡住 */
+  /* 比菜单、属性面板低：刚打开的东西不该被提示条挡住 */
   z-index: 22;
   display: flex;
   align-items: center;
   gap: 8px;
   min-height: 36px;
   padding: 0 16px;
-  transform: translateX(-50%);
+  translate: -50% 0;
   font-size: 13px;
   color: var(--text);
   background: var(--raised);
   border-radius: 10px;
-  box-shadow: inset 0 0 0 1px var(--hairline), inset 0 1px 0 var(--highlight), var(--shadow-pop);
+  box-shadow: inset 0 0 0 1px var(--hairline-2), inset 0 1px 0 var(--highlight), var(--shadow-pop);
   pointer-events: none;
-  animation: toast-in 200ms var(--ease);
+  animation: rise 200ms var(--ease);
 }
 
 /* 刚做完的那一步：右边直接点「撤销」（撤销以后是「重做」） */
@@ -973,10 +941,53 @@ kbd {
   }
 }
 
-@keyframes toast-in {
+/* 弹出来的那些：从触发它的地方长出来，关掉时收回去（components/Pop.tsx） */
+/* 展开、收起（parts.tsx 的 Drawer） */
+.drawer {
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: unfold 220ms var(--ease);
+}
+
+.drawer.still {
+  animation: none;
+}
+
+.drawer.shut {
+  animation: fold 220ms var(--ease) forwards;
+}
+
+.drawer > div {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+@keyframes unfold {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+
+@keyframes fold {
+  to {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+
+@keyframes pop-in {
   from {
     opacity: 0;
-    transform: translate(-50%, 6px);
+    transform: scale(0.96);
+  }
+}
+
+@keyframes pop-out {
+  to {
+    opacity: 0;
+    transform: scale(0.97);
   }
 }
 
@@ -1009,23 +1020,6 @@ kbd {
 .muted {
   font-size: 12px;
   color: var(--text-3);
-}
-
-/* 光一个按钮的那种（查看修改历史）：靠左，和别的字段对齐 */
-.field.top > .link-btn {
-  justify-self: start;
-  margin-left: -8px;
-}
-
-.field.top {
-  align-items: start;
-  padding-top: 12px;
-  padding-bottom: 12px;
-}
-
-.field .row.wrap {
-  flex-wrap: wrap;
-  padding: 8px 0;
 }
 
 .chip {
@@ -1105,12 +1099,6 @@ kbd {
   background: var(--raised-2);
 }
 
-.menu-pop {
-  width: 320px;
-  max-height: calc(100vh - 64px);
-  overflow-y: auto;
-}
-
 .menu-section {
   margin: 4px 0 4px;
   font-size: 11px;
@@ -1123,61 +1111,96 @@ kbd {
   border-top: 1px solid var(--hairline);
 }
 
-.menu-item {
-  padding: 4px 0 8px;
-}
-
-.menu-label {
-  font-size: 13px;
-  color: var(--text);
-}
-
-.menu-text {
-  margin-top: 4px;
-  font-size: 12px;
-  color: var(--text-2);
-}
-
-.menu-item .path {
-  margin-top: 4px;
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--text-3);
-  word-break: break-all;
-  user-select: text;
-}
-
-.menu-actions {
-  display: flex;
-  gap: 4px;
-  margin-top: 8px;
-  margin-left: -8px;
-}
-
 .link-btn:disabled {
   opacity: 0.4;
 }
 
-/* 未定面板：画布右上角常驻 */
-.panel {
+/* 同步不对了，要自己动手：点开设置就写着 */
+.settings-btn.warn {
+  position: relative;
+}
+
+.settings-btn.warn::after {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  content: "";
+  background: var(--danger);
+  border-radius: 50%;
+}
+
+/* 未定靠在画布的一个角、一条边中间（lib/dock.ts）：没靠着的那几边留给 auto */
+.docked {
   position: absolute;
   z-index: 15;
-  top: 16px;
-  right: 16px;
+  inset: 16px;
+  margin: auto;
+  height: fit-content;
+}
+
+.docked[data-dock*="l"] {
+  margin-left: 0;
+}
+
+.docked[data-dock*="r"] {
+  margin-right: 0;
+}
+
+.docked[data-dock*="t"] {
+  margin-top: 0;
+}
+
+.docked[data-dock*="b"] {
+  margin-bottom: 0;
+}
+
+/* 按住标题条拖着走 */
+.docked[data-held] {
+  z-index: 26;
+}
+
+.docked[data-held],
+.docked[data-held] .panel-head {
+  cursor: grabbing;
+}
+
+/* 松手会落在这一块 */
+.dock-spot {
+  position: absolute;
+  z-index: 14;
+  top: 0;
+  left: 0;
+  background: var(--hairline);
+  border-radius: 14px;
+  box-shadow: inset 0 0 0 1.5px var(--accent-ring);
+  pointer-events: none;
+  transition: translate 260ms var(--ease), width 260ms var(--ease), height 260ms var(--ease);
+  animation: fade 150ms var(--ease);
+}
+
+.panel {
   /* 窗口窄的时候收窄一点，别挡住太多画布 */
   width: clamp(216px, 30vw, 264px);
-  /* 事情多了就在里面滚动：最多占主干以上那一半，不然会把右边整条时间轴盖住 */
+  /* 事情多了就在里面滚动：最多占主干以上那一半，不然会把那一边整条时间轴盖住 */
   max-height: max(240px, calc(50% - 32px));
   display: flex;
   flex-direction: column;
   background: var(--card);
   border-radius: 14px;
-  box-shadow: inset 0 0 0 1px var(--hairline), inset 0 1px 0 var(--highlight), var(--shadow-pop);
+  box-shadow: inset 0 0 0 1px var(--hairline-2), inset 0 1px 0 var(--highlight), var(--shadow-pop);
 }
 
-/* 标题和输入框不让列表挤扁：事情多了只有中间的列表变矮、自己滚动 */
+/* 靠着左边、右边的中间：可以高一点，顶上留给多选条，底下留给提示条 */
+.panel:is([data-dock="l"], [data-dock="r"]) {
+  max-height: calc(100% - 128px);
+}
+
+/* 标题和输入框不让列表挤扁：事情多了只有中间的列表变矮、自己滚动。按住能拖到别处靠着 */
 .panel-head {
   flex: none;
+  touch-action: none;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1206,8 +1229,168 @@ kbd {
   border-radius: 9px;
 }
 
-.panel-head .icon-btn {
-  margin-left: auto;
+.panel-head .gap {
+  flex: 1;
+}
+
+.panel-head .icon-btn + .icon-btn {
+  margin-left: -6px;
+}
+
+/* 放大成小时间轴：底色和画布一样，里面的卡片、框才和大时间轴上一个样子。
+   默认不过半高，大时间轴的主干和今天露在下面，两边好来回拖 */
+.panel.big {
+  width: clamp(480px, 68%, 1120px);
+  min-height: 220px;
+  max-width: calc(100% - 32px);
+  max-height: clamp(240px, calc(50% - 40px), 560px);
+  background: var(--page);
+  box-shadow: inset 0 0 0 1px var(--hairline-2), var(--shadow-pop);
+}
+
+/* 靠着左右两边：不过半宽，今天露在旁边 */
+.panel.big:is([data-dock="l"], [data-dock="r"]) {
+  width: clamp(360px, calc(50% - 40px), 560px);
+  max-height: calc(100% - 128px);
+}
+
+.panel.big .panel-head {
+  background: var(--card);
+  border-radius: 14px 14px 0 0;
+  box-shadow: inset 0 0 0 1px var(--hairline-2);
+}
+
+.board {
+  flex: 1;
+  min-height: 0;
+  margin: 0 1px 1px;
+  overflow: auto;
+  border-radius: 0 0 13px 13px;
+}
+
+.board-in {
+  position: relative;
+  /* 多了几条、少了几条：面板跟着慢慢变高变矮 */
+  transition: min-height 260ms var(--ease);
+}
+
+/* 表头：高度到框的上边为止，和 UndatedBoard.tsx 里的 BOARD.y（28）、layout 里主干到框的 16 对应 */
+.board-top {
+  position: sticky;
+  z-index: 6;
+  top: 0;
+  height: 44px;
+  background: linear-gradient(var(--page) 38px, transparent);
+}
+
+.board-top > * {
+  top: 28px;
+}
+
+.board-joints {
+  position: absolute;
+}
+
+/* 竖线从主干到框的那一小段：下面那段在卡片那一层，滚走了这里还连着 */
+.board-joints .joint::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: 1.25px;
+  height: 13px;
+  margin-left: -0.625px;
+  background: linear-gradient(var(--link) 6px, transparent);
+}
+
+.pill.when {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px 0 12px;
+  font: inherit;
+  font-size: 12px;
+  border: 0;
+  pointer-events: auto;
+  transition: color 140ms var(--ease), background-color 140ms var(--ease);
+}
+
+.pill.when svg {
+  color: var(--text-3);
+}
+
+.pill.when:hover {
+  color: var(--text);
+  background: var(--raised-2);
+}
+
+.pill.when:hover svg {
+  color: var(--text);
+}
+
+/* 主干：「没想好」那段是虚的，往后越来越淡 */
+.board-trunk {
+  position: absolute;
+  right: 0;
+  height: 1px;
+  margin-top: -0.5px;
+  background: linear-gradient(90deg, var(--trunk) 40%, transparent);
+  pointer-events: none;
+}
+
+.board-trunk.loose {
+  left: 0;
+  right: auto;
+  background: repeating-linear-gradient(90deg, var(--trunk) 0 4px, transparent 4px 8px);
+}
+
+/* 小时间轴没靠着的那几边、那几个角：像窗口一样拖着改大小 */
+.panel-grip {
+  position: absolute;
+  z-index: 7;
+  width: 17px;
+  height: 17px;
+  touch-action: none;
+}
+
+.panel-grip:is([data-side="left"], [data-side="right"]) {
+  top: 14px;
+  bottom: 14px;
+  width: 8px;
+  height: auto;
+  cursor: ew-resize;
+}
+
+.panel-grip:is([data-side="top"], [data-side="bottom"]) {
+  left: 14px;
+  right: 14px;
+  width: auto;
+  height: 8px;
+  cursor: ns-resize;
+}
+
+.panel-grip[data-side*="left"] {
+  left: -5px;
+}
+
+.panel-grip[data-side*="right"] {
+  right: -5px;
+}
+
+.panel-grip[data-side*="top"] {
+  top: -5px;
+}
+
+.panel-grip[data-side*="bottom"] {
+  bottom: -5px;
+}
+
+.panel-grip:is([data-side="left bottom"], [data-side="right top"]) {
+  cursor: nesw-resize;
+}
+
+.panel-grip:is([data-side="left top"], [data-side="right bottom"]) {
+  cursor: nwse-resize;
 }
 
 .icon-btn {
@@ -1242,10 +1425,20 @@ kbd {
 }
 
 .panel-list {
+  position: relative;
+  isolation: isolate;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   padding: 4px;
+}
+
+/* 走掉的那一行（Rows.tsx）：留在原处淡掉，补上来的从它上面滑过去 */
+.panel-list > [data-out] {
+  position: absolute;
+  z-index: -1;
+  right: 4px;
+  left: 4px;
 }
 
 .panel-empty {
@@ -1299,6 +1492,35 @@ kbd {
   overflow-wrap: anywhere;
 }
 
+.u-title .prio {
+  color: var(--danger);
+}
+
+/* 标题下面一行：填过的时刻、截止、地点…… */
+.u-extra {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.u-extra span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+/* 大概什么时候的哪一栏 */
+.u-when {
+  padding: 8px 8px 2px;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
 .u-row.s-done .u-title,
 .u-row.s-dropped .u-title {
   color: var(--text-3);
@@ -1333,11 +1555,9 @@ kbd {
 }
 
 .panel-pill {
-  position: absolute;
-  z-index: 15;
-  top: 16px;
-  right: 16px;
+  width: fit-content;
   height: 36px;
+  touch-action: none;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -1354,6 +1574,105 @@ kbd {
   background: var(--raised);
 }
 
+/* 一扇小窗，点哪里未定就靠哪里（DockPicker.tsx） */
+.docks {
+  --w: 38px;
+  --h: 22px;
+  position: relative;
+  display: grid;
+  flex: none;
+  grid-template: repeat(3, 1fr) / repeat(3, 1fr);
+  width: 156px;
+  height: 90px;
+  background: var(--page);
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--hairline-2);
+}
+
+.docks svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  fill: var(--raised-2);
+  stroke: var(--trunk);
+}
+
+.docks svg rect {
+  stroke: var(--hairline-2);
+}
+
+.docks svg circle {
+  fill: var(--trunk);
+  stroke: none;
+}
+
+/* 现在在这里；换了就滑过去 */
+.docks i {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  width: var(--w);
+  height: var(--h);
+  background: var(--accent);
+  border-radius: 5px;
+  box-shadow: 0 0 0 3px var(--page);
+  translate: calc(var(--x) * (156px - 10px - var(--w))) calc(var(--y) * (90px - 10px - var(--h)));
+  transition: translate 320ms var(--ease);
+  pointer-events: none;
+}
+
+.docks button {
+  position: relative;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 9px;
+  outline: 0;
+}
+
+/* 指着的那里：淡淡一块 */
+.docks button::before {
+  position: absolute;
+  inset: 5px;
+  width: var(--w);
+  height: var(--h);
+  margin: auto;
+  content: "";
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1px var(--text-3);
+  opacity: 0;
+  transition: opacity 150ms var(--ease);
+}
+
+.docks button[data-at*="l"]::before {
+  margin-left: 0;
+}
+
+.docks button[data-at*="r"]::before {
+  margin-right: 0;
+}
+
+.docks button[data-at*="t"]::before {
+  margin-top: 0;
+}
+
+.docks button[data-at*="b"]::before {
+  margin-bottom: 0;
+}
+
+.docks button:hover:not([aria-checked="true"])::before {
+  opacity: 1;
+}
+
+.docks button:active::before {
+  scale: 0.94;
+}
+
+.docks button:focus-visible::before {
+  opacity: 1;
+  box-shadow: 0 0 0 2px var(--page), 0 0 0 4px var(--accent-ring);
+}
+
 /* 询问对话框：画布上方居中的一张卡片 */
 .dialog {
   position: absolute;
@@ -1362,7 +1681,7 @@ kbd {
   left: 50%;
   width: 400px;
   padding: 20px 20px 16px;
-  transform: translateX(-50%);
+  translate: -50% 0;
   background: var(--card);
   border-radius: 16px;
   box-shadow: inset 0 0 0 1px var(--hairline-2), inset 0 1px 0 var(--highlight), var(--shadow-pop);
@@ -1481,30 +1800,6 @@ kbd {
   color: var(--danger);
 }
 
-.more-toggle {
-  width: 100%;
-  min-height: 40px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0;
-  font-size: 12px;
-  color: var(--text-3);
-  text-align: left;
-  background: transparent;
-  border: 0;
-  border-top: 1px solid var(--hairline);
-  transition: color 140ms var(--ease);
-}
-
-.more-toggle:hover {
-  color: var(--text);
-}
-
-.popover {
-  overflow-y: auto;
-}
-
 .text-input {
   height: 28px;
   min-width: 0;
@@ -1520,227 +1815,12 @@ kbd {
   user-select: text;
 }
 
-.text-input.grow {
-  flex: 1;
-  min-width: 96px;
-}
-
 .text-input:focus {
   box-shadow: inset 0 0 0 1px var(--accent-ring), 0 0 0 3px var(--accent-soft);
 }
 
-.text-input::placeholder,
-.note-input::placeholder {
+.text-input::placeholder {
   color: var(--text-3);
-}
-
-.grid-2 {
-  display: grid;
-  grid-template-columns: 48px 1fr;
-  align-items: center;
-  gap: 8px;
-}
-
-.list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.list-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  padding: 0 4px 0 8px;
-  background: var(--raised);
-  border-radius: 8px;
-  box-shadow: inset 0 0 0 1px var(--hairline);
-}
-
-.list-main {
-  flex: 1;
-  min-width: 0;
-  padding: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  color: var(--text);
-  text-align: left;
-  background: transparent;
-  border: 0;
-}
-
-.list-main:hover {
-  text-decoration: underline;
-  text-decoration-color: var(--text-3);
-}
-
-.muted-icon {
-  flex: none;
-  color: var(--text-3);
-}
-
-.thumb {
-  flex: none;
-  width: 32px;
-  height: 24px;
-  object-fit: cover;
-  border-radius: 4px;
-  box-shadow: inset 0 0 0 1px var(--hairline);
-}
-
-.link-btn.add {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  align-self: flex-start;
-  margin-left: -8px;
-}
-
-.note-input {
-  width: 100%;
-  min-height: 88px;
-  padding: 8px;
-  font: inherit;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--text);
-  background: var(--raised);
-  border: 0;
-  border-radius: 8px;
-  outline: 0;
-  resize: none;
-  box-shadow: inset 0 0 0 1px var(--hairline);
-  user-select: text;
-}
-
-.note-input:focus {
-  box-shadow: inset 0 0 0 1px var(--accent-ring), 0 0 0 3px var(--accent-soft);
-}
-
-/* 备注的 Markdown：仿 Obsidian 的阅读视图，紧凑一点 */
-.markdown {
-  min-width: 0;
-  padding: 8px 10px;
-  font-size: 13px;
-  line-height: 20px;
-  color: var(--text);
-  background: var(--raised);
-  border-radius: 8px;
-  box-shadow: inset 0 0 0 1px var(--hairline);
-  overflow-wrap: anywhere;
-  cursor: text;
-  user-select: text;
-}
-
-.markdown > :first-child {
-  margin-top: 0;
-}
-
-.markdown > :last-child {
-  margin-bottom: 0;
-}
-
-.markdown p,
-.markdown ul,
-.markdown ol,
-.markdown blockquote,
-.markdown pre {
-  margin: 0 0 8px;
-}
-
-.markdown h1,
-.markdown h2,
-.markdown h3,
-.markdown h4 {
-  margin: 12px 0 4px;
-  font-weight: 500;
-  line-height: 1.35;
-}
-
-.markdown h1 {
-  font-size: 17px;
-}
-
-.markdown h2 {
-  font-size: 15px;
-}
-
-.markdown h3,
-.markdown h4 {
-  font-size: 13px;
-}
-
-.markdown ul,
-.markdown ol {
-  padding-left: 20px;
-}
-
-.markdown li > input[type="checkbox"] {
-  margin: 0 6px 0 -18px;
-  accent-color: var(--accent);
-  vertical-align: -2px;
-}
-
-.markdown li:has(> input[type="checkbox"]) {
-  list-style: none;
-}
-
-.markdown a {
-  color: var(--accent);
-  text-decoration: none;
-}
-
-.markdown a:hover {
-  text-decoration: underline;
-}
-
-.markdown code {
-  padding: 1px 4px;
-  font-family: var(--mono);
-  font-size: 12px;
-  background: var(--raised-2);
-  border-radius: 4px;
-}
-
-.markdown pre {
-  padding: 8px;
-  overflow-x: auto;
-  background: var(--deep);
-  border-radius: 6px;
-}
-
-.markdown pre code {
-  padding: 0;
-  background: transparent;
-}
-
-.markdown blockquote {
-  padding-left: 10px;
-  color: var(--text-2);
-  border-left: 2px solid var(--hairline-2);
-}
-
-.markdown hr {
-  height: 1px;
-  margin: 12px 0;
-  background: var(--hairline);
-  border: 0;
-}
-
-.markdown table {
-  border-collapse: collapse;
-  margin: 0 0 8px;
-  font-size: 12px;
-}
-
-.markdown th,
-.markdown td {
-  padding: 4px 8px;
-  border: 1px solid var(--hairline);
 }
 
 .history {
@@ -1763,23 +1843,6 @@ kbd {
 
 .history li:last-child {
   border-bottom: 0;
-}
-
-.popover select {
-  height: 28px;
-  padding: 0 8px;
-  font: inherit;
-  font-size: 12px;
-  color: var(--text);
-  background: var(--raised);
-  border: 0;
-  border-radius: 8px;
-  outline: 0;
-  box-shadow: inset 0 0 0 1px var(--hairline);
-}
-
-.prio-seg button {
-  font-family: var(--mono);
 }
 
 /* ── 缩放三档、日期标签吸顶 ── */
@@ -1899,8 +1962,9 @@ kbd {
   translate: -50% 0;
   background: var(--card);
   border-radius: 12px;
-  box-shadow: inset 0 0 0 1px var(--hairline), inset 0 1px 0 var(--highlight), var(--shadow-pop);
-  animation: rise 180ms var(--ease);
+  box-shadow: inset 0 0 0 1px var(--hairline-2), inset 0 1px 0 var(--highlight), var(--shadow-pop);
+  transform-origin: 50% 0;
+  animation: pop-in 180ms var(--ease);
 }
 
 .cal-head {
@@ -1911,6 +1975,8 @@ kbd {
 }
 
 .cal-title {
+  flex: 1;
+  text-align: center;
   font-size: 13px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
@@ -1920,6 +1986,41 @@ kbd {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
   gap: 2px;
+}
+
+/* 翻月：新的一页从那一边滑进来，旧的往另一边出去 */
+.cal-pages {
+  position: relative;
+  overflow: clip;
+  overflow-clip-margin: 2px;
+}
+
+.cal-page {
+  animation: cal-in 240ms var(--ease);
+}
+
+.cal-page[data-out] {
+  position: absolute;
+  inset: 0;
+  animation: cal-out 200ms var(--ease) forwards;
+}
+
+@keyframes cal-in {
+  from {
+    opacity: calc(1 - max(var(--dir), -1 * var(--dir)));
+    transform: translateX(calc(var(--dir) * 28px));
+  }
+}
+
+@keyframes cal-out {
+  to {
+    opacity: 0;
+    transform: translateX(calc(var(--dir) * -28px));
+  }
+}
+
+.cal-day.other {
+  opacity: 0.45;
 }
 
 .cal-week {
@@ -1969,6 +2070,13 @@ kbd {
   background: var(--accent);
 }
 
+/* 现在选着的那天 */
+.cal-day.on:not(.today) {
+  color: var(--text);
+  background: var(--raised-2);
+  box-shadow: inset 0 0 0 1px var(--hairline-2);
+}
+
 .cal-day.today::after {
   background: var(--on-accent);
 }
@@ -2011,24 +2119,24 @@ kbd {
 /* 浮层、面板里的滚动条：细一点，颜色跟着表面走 */
 .help::-webkit-scrollbar,
 .ctxmenu::-webkit-scrollbar,
-.popover::-webkit-scrollbar,
+.attrs::-webkit-scrollbar,
 .panel-list::-webkit-scrollbar,
+.board::-webkit-scrollbar,
 .search-list::-webkit-scrollbar,
-.menu-pop::-webkit-scrollbar,
-.history::-webkit-scrollbar,
-.markdown pre::-webkit-scrollbar {
+.set-body::-webkit-scrollbar,
+.history::-webkit-scrollbar {
   width: 10px;
   height: 10px;
 }
 
 .help::-webkit-scrollbar-thumb,
 .ctxmenu::-webkit-scrollbar-thumb,
-.popover::-webkit-scrollbar-thumb,
+.attrs::-webkit-scrollbar-thumb,
 .panel-list::-webkit-scrollbar-thumb,
+.board::-webkit-scrollbar-thumb,
 .search-list::-webkit-scrollbar-thumb,
-.menu-pop::-webkit-scrollbar-thumb,
-.history::-webkit-scrollbar-thumb,
-.markdown pre::-webkit-scrollbar-thumb {
+.set-body::-webkit-scrollbar-thumb,
+.history::-webkit-scrollbar-thumb {
   background: var(--raised-2);
   border: 3px solid transparent;
   border-radius: 6px;
@@ -2037,10 +2145,12 @@ kbd {
 
 .help::-webkit-scrollbar-track,
 .ctxmenu::-webkit-scrollbar-track,
-.popover::-webkit-scrollbar-track,
+.attrs::-webkit-scrollbar-track,
 .panel-list::-webkit-scrollbar-track,
-.menu-pop::-webkit-scrollbar-track,
-.history::-webkit-scrollbar-track {
+.board::-webkit-scrollbar-track,
+.set-body::-webkit-scrollbar-track,
+.history::-webkit-scrollbar-track,
+.board::-webkit-scrollbar-corner {
   background: transparent;
 }
 
@@ -2059,7 +2169,7 @@ kbd {
   padding: 20px 24px;
   background: var(--raised);
   border-radius: 12px;
-  box-shadow: inset 0 0 0 1px var(--hairline), var(--shadow-pop);
+  box-shadow: inset 0 0 0 1px var(--hairline-2), var(--shadow-pop);
 }
 
 .fallback-title {
@@ -2096,22 +2206,6 @@ kbd {
 
 /* ── 操作速查 ─────────────────────────── */
 
-.menu-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  min-height: 32px;
-  padding: 0;
-  text-align: left;
-  background: none;
-  border: 0;
-}
-
-.menu-row:hover {
-  color: var(--accent);
-}
-
 .help-backdrop {
   position: fixed;
   inset: 0;
@@ -2119,7 +2213,7 @@ kbd {
   display: grid;
   place-items: center;
   padding: 24px;
-  background: rgba(0, 0, 0, 0.35);
+  background: var(--veil);
   animation: fade 160ms var(--ease);
 }
 
@@ -2130,20 +2224,36 @@ kbd {
   padding: 16px 20px 20px;
   background: var(--card);
   border-radius: 12px;
-  box-shadow: inset 0 0 0 1px var(--hairline), inset 0 1px 0 var(--highlight), var(--shadow-pop);
+  box-shadow: inset 0 0 0 1px var(--hairline-2), inset 0 1px 0 var(--highlight), var(--shadow-pop);
   animation: rise 180ms var(--ease);
 }
 
 .help-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 8px;
   margin-bottom: 8px;
 }
 
 .help-title {
+  flex: 1;
   font-size: 15px;
   font-weight: 500;
+}
+
+.help-backdrop[data-out] {
+  animation: fade-out 180ms var(--ease) forwards;
+}
+
+.help-backdrop[data-out] .help {
+  animation: sink 180ms var(--ease) forwards !important;
+}
+
+@keyframes sink {
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
 }
 
 .help-cols {
@@ -2229,6 +2339,13 @@ kbd {
   gap: 8px;
 }
 
+/* 改正文时优先级的叹号留在原处，字不会左右跳 */
+.node .head-row > .prio {
+  flex: none;
+  margin-right: -8px;
+  white-space: pre;
+}
+
 .node .title.empty,
 .node .card-md.empty {
   color: var(--text-3);
@@ -2240,6 +2357,14 @@ kbd {
   color: var(--text-3);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* 备注：太长的只露几行（和 layout/constants.ts 的 NOTE_LINES 对上），双击进去看全 */
+.node .small.note {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
 }
 
 .node .small.place {
@@ -2271,14 +2396,14 @@ kbd {
   line-height: 20px;
 }
 
-.node .title-input {
+.node .title-input,
+.node .note-edit {
   width: 100%;
   min-width: 0;
   height: 20px;
   margin: 0;
   padding: 0;
   font: inherit;
-  line-height: 20px;
   color: inherit;
   background: transparent;
   border: 0;
@@ -2288,7 +2413,15 @@ kbd {
   user-select: text;
 }
 
-.node .title-input::placeholder {
+.node .note-edit {
+  height: 18px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-2);
+}
+
+.node .title-input::placeholder,
+.node .note-edit::placeholder {
   color: var(--text-3);
 }
 
@@ -2459,12 +2592,6 @@ kbd {
   box-shadow: 0 0 0 2px var(--card), 0 0 0 3.5px var(--text-2);
 }
 
-.swatches {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
 /* Ctrl + 右键拖：要放进去的那个节点 */
 /* Ctrl + 左键拖出新子项：新子项要挂在下面的那个节点 */
 .node.drop-parent {
@@ -2513,33 +2640,12 @@ kbd {
   transform: translate(var(--x, 0px), var(--y, 0px));
 }
 
-@keyframes node-in {
-  from {
-    opacity: 0;
-    transform: translate(var(--x, 0px), var(--y, 0px)) scale(0.95);
-  }
-}
-
-@keyframes node-out {
-  to {
-    opacity: 0;
-    transform: translate(var(--x, 0px), var(--y, 0px)) scale(0.95);
-  }
-}
-
-.node.leaving {
-  pointer-events: none;
-  animation: node-out 220ms var(--ease) forwards;
-}
-
-.node.enter {
-  animation: node-in 220ms var(--ease) both;
-}
-
+/* 进来、走掉、收起、展开、从手里落下去的动画在 hooks/useFlow.ts；这里是一直都在的那些怎么挪过去。
+   --lag：删掉了东西的话，等它先走一步 */
 .world[data-anim='on'] .node:not(.ghost) {
   transition:
-    transform 260ms var(--ease),
-    width 260ms var(--ease),
+    transform 260ms var(--ease) var(--lag, 0ms),
+    width 260ms var(--ease) var(--lag, 0ms),
     box-shadow 140ms var(--ease),
     color 140ms var(--ease),
     opacity 140ms var(--ease);
@@ -2547,19 +2653,19 @@ kbd {
 
 .world[data-anim='on'] .frame {
   transition:
-    left 260ms var(--ease),
-    top 260ms var(--ease),
-    width 260ms var(--ease),
-    height 260ms var(--ease);
+    left 260ms var(--ease) var(--lag, 0ms),
+    top 260ms var(--ease) var(--lag, 0ms),
+    width 260ms var(--ease) var(--lag, 0ms),
+    height 260ms var(--ease) var(--lag, 0ms);
 }
 
 .world[data-anim='on'] .pill,
 .world[data-anim='on'] .joint {
-  transition: left 260ms var(--ease);
+  transition: left 260ms var(--ease) var(--lag, 0ms);
 }
 
 .world[data-anim='on'] .links path {
-  transition: d 260ms var(--ease);
+  transition: d 260ms var(--ease) var(--lag, 0ms);
 }
 
 .check.pop svg {
@@ -2573,23 +2679,117 @@ kbd {
   }
 }
 
-/* 换主题时整页淡过去（App.tsx 里的 startViewTransition）。
-   淡的这一会儿（连头带尾约 0.3 秒）鼠标点不到画布，浏览器的整页过渡就是这样，别再调长 */
+/* 关掉的东西照原样留一份慢慢退场（hooks/useExit.ts）：点不到，里面的动画别从头再来 */
+[data-out] {
+  pointer-events: none;
+}
+
+[data-out] * {
+  animation: none !important;
+}
+
+:is(.ctxmenu, .attrs, .search-pop, .calendar)[data-out] {
+  animation: pop-out 140ms var(--ease) forwards;
+}
+
+:is(.dialog, .toast)[data-out] {
+  animation: sink 140ms var(--ease) forwards;
+}
+
+.selbar[data-out] {
+  animation: selbar-in 140ms var(--ease) reverse forwards;
+}
+
+@keyframes fade-out {
+  to {
+    opacity: 0;
+  }
+}
+
+/* ── 两张照片一起动（View Transitions）：旧画面拍一张照，新画面直接换好 ── */
+
+/* 换主题是整页淡过去（App.tsx）。动着的时候照样点得到下面 */
+::view-transition {
+  pointer-events: none;
+}
+
 ::view-transition-old(root),
 ::view-transition-new(root) {
   animation-duration: 240ms;
 }
 
-/* 时间轴和逾期互换时整体淡入一下 */
-@keyframes level-in {
-  from {
-    opacity: 0.4;
+/* 换页签、未定面板变大变小（lib/turn.ts）：只有它们自己进照片，别处照常 */
+:root[data-turn] {
+  view-transition-name: none;
+}
+
+:root[data-turn='next'] {
+  --way: 1;
+}
+
+:root[data-turn='prev'] {
+  --way: -1;
+}
+
+:root:is([data-turn='next'], [data-turn='prev']) .canvas {
+  view-transition-name: page;
+}
+
+:root[data-turn] :is(.panel, .panel-pill):not([data-out]) {
+  view-transition-name: panel;
+}
+
+/* 去右边那一页：旧的往左让开，新的从右边过来 */
+::view-transition-old(page) {
+  mix-blend-mode: normal;
+  animation: page-out 180ms var(--ease) both;
+}
+
+::view-transition-new(page) {
+  mix-blend-mode: normal;
+  animation: page-in 320ms var(--ease) both;
+}
+
+@keyframes page-out {
+  to {
+    opacity: 0;
+    translate: calc(var(--way) * -20px) 0;
   }
 }
 
-.world.level-in,
-.ov-layer.level-in {
-  animation: level-in 200ms var(--ease);
+@keyframes page-in {
+  from {
+    opacity: 0;
+    translate: calc(var(--way) * 36px) 0;
+  }
+}
+
+/* 面板：靠着的那头钉住，框往外长开、收回去，里面的字不跟着拉伸 */
+::view-transition-group(panel) {
+  overflow: clip;
+  background: var(--card);
+  border-radius: 14px;
+  outline: 1px solid var(--hairline-2);
+  outline-offset: -1px;
+  box-shadow: var(--shadow-pop);
+  animation-duration: 300ms;
+  animation-timing-function: var(--ease);
+}
+
+::view-transition-old(panel),
+::view-transition-new(panel) {
+  width: 100%;
+  height: 100%;
+  object-fit: none;
+  object-position: var(--dock);
+  /* 一淡一现一样快（浏览器自带的那种）：没变的地方看不出来在换 */
+  animation-duration: 200ms;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2597,12 +2797,48 @@ kbd {
   *::before,
   *::after {
     animation-duration: 1ms !important;
-    transition-duration: 1ms !important;
+    transition-duration: 0s !important;
   }
 
-  ::view-transition-old(root),
-  ::view-transition-new(root) {
-    animation-duration: 1ms;
+  /* 位移都不要，只留淡入淡出 */
+  .ctxmenu,
+  .attrs,
+  .search-pop,
+  .calendar,
+  .dialog,
+  .toast,
+  .selbar,
+  .help-backdrop {
+    animation: fade-in 160ms ease-out !important;
+  }
+
+  :is(.ctxmenu, .attrs, .search-pop, .calendar, .dialog, .toast, .selbar, .help-backdrop)[data-out] {
+    animation: fade-out 140ms ease-out forwards !important;
+  }
+
+  .help-backdrop[data-out] .help,
+  .cal-page {
+    animation: none !important;
+  }
+
+  .cal-page[data-out] {
+    display: none;
+  }
+
+  .canvas {
+    animation-duration: 160ms !important;
+  }
+
+  ::view-transition-group(*) {
+    animation-duration: 1ms !important;
+  }
+
+  ::view-transition-old(*) {
+    animation: fade-out 160ms both !important;
+  }
+
+  ::view-transition-new(*) {
+    animation: fade-in 160ms both !important;
   }
 }
 
@@ -2647,206 +2883,8 @@ kbd {
   height: 16px;
 }
 
-/* ── 属性快填（按 `） ── */
-
-.quick {
-  position: absolute;
-  z-index: 30;
-  padding: 8px 8px 10px;
-  background: var(--card);
-  border-radius: 12px;
-  box-shadow: inset 0 0 0 1px var(--hairline), inset 0 1px 0 var(--highlight), var(--shadow-pop);
-  animation: rise 160ms var(--ease);
-}
-
-.q-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  padding: 0 6px 6px;
-  font-size: 12px;
-  color: var(--text-2);
-}
-
-.q-keys {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--text-3);
-  white-space: nowrap;
-}
-
-.q-keys kbd {
-  height: 16px;
-  padding: 0 4px;
-  font-size: 10px;
-}
-
-.q-row {
-  display: grid;
-  grid-template-columns: 48px 1fr;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  padding: 0 6px;
-  border-radius: 8px;
-  transition: background-color 120ms var(--ease);
-}
-
-.q-row.active {
-  background: var(--raised);
-}
-
-.q-row label {
-  font-size: 12px;
-  color: var(--text-3);
-}
-
-.q-ctl {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.q-input {
-  flex: 1;
-  min-width: 0;
-  height: 26px;
-  padding: 0 8px;
-  font: inherit;
-  font-size: 13px;
-  color: var(--text);
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
-  outline: 0;
-}
-
-.q-row.active .q-input {
-  background: var(--page);
-  box-shadow: inset 0 0 0 1px var(--hairline);
-}
-
-.q-input::placeholder {
-  color: var(--text-3);
-}
-
-.q-hint {
-  flex: none;
-  max-width: 120px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 11px;
-  color: var(--text-3);
-  white-space: nowrap;
-}
-
-.q-hint.bad {
-  color: var(--danger);
-}
-
-.q-choice {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px;
-  outline: 0;
-  border-radius: 8px;
-}
-
-.q-choice:focus-visible {
-  box-shadow: 0 0 0 2px var(--accent-soft);
-}
-
-.q-choice button {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  font-size: 12px;
-  color: var(--text-2);
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
-}
-
-.q-choice button.on {
-  color: var(--text);
-  background: var(--raised-2);
-  box-shadow: inset 0 0 0 1px var(--hairline-2);
-}
-
-.q-choice button:has(.swatch) {
-  padding: 0 4px;
-}
-
-.q-choice .swatch {
-  width: 14px;
-  height: 14px;
-}
-
 .help-sub {
   margin-top: 16px !important;
-}
-
-/* 批量编辑 */
-.q-note {
-  margin: -2px 6px 6px;
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--text-3);
-}
-
-.q-count {
-  margin-left: 4px;
-  font-size: 10px;
-  color: var(--text-3);
-  font-variant-numeric: tabular-nums;
-}
-
-.q-row label {
-  white-space: nowrap;
-}
-
-.q-mixed {
-  align-self: center;
-  margin-left: 4px;
-  font-size: 11px;
-  color: var(--text-3);
-}
-
-.q-chip {
-  flex: none;
-  height: 22px;
-  font-size: 12px;
-}
-
-.q-ctl:has(.q-chip) {
-  flex-wrap: wrap;
-  gap: 4px 6px;
-  padding: 4px 0;
-}
-
-.q-ctl:has(.q-chip) .q-input {
-  min-width: 100px;
-}
-
-/* 已经加上的链接：点字打开，点 × 去掉 */
-.q-link .q-link-open {
-  display: block;
-  width: auto;
-  max-width: 168px;
-  overflow: hidden;
-  font-size: 12px;
-  color: var(--text);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.q-link .q-link-open:hover {
-  background: none;
-  text-decoration: underline;
 }
 
 /* ── 多选提示条 ── */
@@ -2860,18 +2898,43 @@ kbd {
   align-items: center;
   gap: 2px;
   padding: 4px;
-  transform: translateX(-50%);
+  translate: -50% 0;
   background: var(--card);
   border-radius: 10px;
-  box-shadow: inset 0 0 0 1px var(--hairline), inset 0 1px 0 var(--highlight), var(--shadow-pop);
+  box-shadow: inset 0 0 0 1px var(--hairline-2), inset 0 1px 0 var(--highlight), var(--shadow-pop);
   animation: selbar-in 180ms var(--ease);
 }
 
 @keyframes selbar-in {
   from {
     opacity: 0;
-    transform: translate(-50%, -4px);
+    transform: translateY(-4px);
   }
+}
+
+/* 未定的小时间轴占了顶上：放进它的标题栏里 */
+.selbar.in-head {
+  top: 4px;
+}
+
+/* 未定的清单、胶囊靠在顶上中间：挪到底下，提示条再往上让一让 */
+:root[data-dock="t"]:not([data-panel="big"]) .selbar {
+  top: auto;
+  bottom: 12px;
+}
+
+:root[data-dock="t"]:not([data-panel="big"]) .toast {
+  bottom: 60px;
+}
+
+/* 未定占了底下中间：提示条到顶上去 */
+:root:is([data-dock="b"], [data-dock*="b"][data-panel="big"]) .toast {
+  top: 108px;
+  bottom: auto;
+}
+
+.panel.big .panel-head {
+  position: relative;
 }
 
 .selbar-count {
@@ -2930,23 +2993,6 @@ kbd {
   border-radius: 50%;
 }
 
-/* 批量编辑：属性名下面一行小字标「2/4」「多个值」 */
-.quick.batch .q-row {
-  grid-template-columns: 56px 1fr;
-}
-
-.quick.batch .q-row label {
-  display: flex;
-  flex-direction: column;
-  line-height: 15px;
-}
-
-.quick.batch .q-count {
-  margin-left: 0;
-  font-size: 10px;
-  line-height: 13px;
-}
-
 /* ── 搜索（顶栏放大镜、Ctrl + F） ── */
 
 .search-wrap {
@@ -2965,8 +3011,9 @@ kbd {
   overflow: hidden;
   background: var(--card);
   border-radius: 12px;
-  box-shadow: inset 0 0 0 1px var(--hairline), inset 0 1px 0 var(--highlight), var(--shadow-pop);
-  animation: rise 180ms var(--ease);
+  box-shadow: inset 0 0 0 1px var(--hairline-2), inset 0 1px 0 var(--highlight), var(--shadow-pop);
+  transform-origin: 50% 0;
+  animation: pop-in 180ms var(--ease);
 }
 
 .search-field {

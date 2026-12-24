@@ -102,6 +102,8 @@ export function paintSkin(): void {
     document.head.append(sheet);
   }
   if (sheet.textContent !== rules) sheet.textContent = rules;
+  // 网页在电脑上装成应用时，标题栏和顶栏一个颜色
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', v('--deep'));
 }
 
 /** 系统换深浅色、窗口挪到另一块缩放不同的屏幕：重画 */

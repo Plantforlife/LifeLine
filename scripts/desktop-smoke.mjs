@@ -3,11 +3,11 @@
 //
 // 用法：先 `npx tauri build --debug --no-bundle`，再 `node scripts/desktop-smoke.mjs [截图路径]`
 
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { connect as connectCdp, launch as launchExe, wait, waitFor, freePort } from './cdp.mjs';
+import { connect as connectCdp, launch as launchExe, sweep, wait, waitFor, freePort } from './cdp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // 默认测调试版；设 LIFELINE_EXE 可以测别的 exe（比如正式版）
@@ -172,11 +172,7 @@ try {
 } finally {
   app.kill();
   await wait(1000);
-  try {
-    rmSync(dataDir, { recursive: true, force: true });
-  } catch {
-    /* 文件可能还被占用 */
-  }
+  sweep(dataDir);
 }
 
 console.log(JSON.stringify(result, null, 2));

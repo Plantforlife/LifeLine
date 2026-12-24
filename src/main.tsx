@@ -1,7 +1,7 @@
 import './persist/oldName';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import App from './App';
+import { Program } from './Program';
 import { useStore } from './store/store';
 import './styles/tokens.css';
 import './styles/app.css';
@@ -11,6 +11,6 @@ if (import.meta.env.DEV) (window as unknown as { __lifeline: typeof useStore }).
 
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
-    <App />
+    <Program />
   </React.StrictMode>,
 );

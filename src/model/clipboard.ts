@@ -3,7 +3,7 @@
 
 import type { Change, LNode, NodeMap, NodeType, Status } from './types';
 import { newId } from '../lib/order';
-import { isAncestor, kids, stackRoots } from './tree';
+import { isAncestor, kids, siblingsAt } from './tree';
 import type { Placement } from './actions';
 
 export interface Clip {
@@ -11,7 +11,7 @@ export interface Clip {
   roots: string[];
   /** 全部节点（含后代）复制那一刻的样子 */
   nodes: LNode[];
-  /** 写进系统剪贴板的文字：一个节点就是它的正文，多个是 Markdown 列表 */
+  /** 写进系统剪贴板的文字：一个节点就是它的正文、备注，多个是 Markdown 列表 */
   text: string;
 }
 
@@ -20,17 +20,18 @@ export function makeClip(nodes: NodeMap, ids: string[]): Clip | null {
   if (!tops.length) return null;
   const all: LNode[] = [];
   const lines: string[] = [];
+  const textOf = (n: LNode) => (n.note ? `${n.title}\n${n.note}` : n.title);
   for (const id of tops) {
     const walk = (n: LNode, depth: number) => {
       all.push(n);
       const pad = '  '.repeat(depth);
-      n.title.split('\n').forEach((line, i) => lines.push(i === 0 ? `${pad}- ${line}` : `${pad}  ${line}`));
+      textOf(n).split('\n').forEach((line, i) => lines.push(i === 0 ? `${pad}- ${line}` : `${pad}  ${line}`));
       for (const k of kids(nodes, n.id)) walk(k, depth + 1);
     };
     walk(nodes[id], 0);
   }
   const single = all.length === 1;
-  return { roots: tops, nodes: all, text: single ? all[0].title : lines.join('\n') };
+  return { roots: tops, nodes: all, text: single ? textOf(all[0]) : lines.join('\n') };
 }
 
 /** 粘贴：最上层的节点从 p 开始依次排开（占用 p 和下一个同级之间的位置），后代照原样挂在它们下面 */
@@ -39,7 +40,7 @@ export function pasteChanges(nodes: NodeMap, clip: Clip, p: Placement, now: numb
   for (const n of clip.nodes) idMap.set(n.id, newId());
   const roots = clip.roots.filter((id) => idMap.has(id));
   if (!roots.length) return [];
-  const sibs = p.parentId ? kids(nodes, p.parentId) : stackRoots(nodes, p.date, p.col, p.side);
+  const sibs = siblingsAt(nodes, p);
   const next = sibs.find((s) => s.order > p.order)?.order;
   const step = next !== undefined ? (next - p.order) / roots.length : 1;
   const rootSet = new Set(roots);

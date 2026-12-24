@@ -16,6 +16,14 @@ describe('复制、粘贴、Alt 拖复制', () => {
     expect(makeClip(nodes, ['a', 'b'])?.text).toBe(['- 买菜', '  - 牛奶', '  - 鸡蛋', '- 倒垃圾'].join(NL));
   });
 
+  it('备注跟着正文一起复制，粘贴出来还是备注', () => {
+    const nodes = map(n('a', { title: '取快递', note: '菜鸟驿站\n取件码 1108', order: 1 }), n('b', { title: '倒垃圾', order: 2 }));
+    expect(makeClip(nodes, ['a'])?.text).toBe(['取快递', '菜鸟驿站', '取件码 1108'].join(NL));
+    expect(makeClip(nodes, ['a', 'b'])?.text).toBe(['- 取快递', '  菜鸟驿站', '  取件码 1108', '- 倒垃圾'].join(NL));
+    const [c] = pasteChanges(nodes, makeClip(nodes, ['a'])!, { date: TODAY, parentId: null, col: 0, side: 'below', order: 3 });
+    expect(c.after).toMatchObject({ title: '取快递', note: '菜鸟驿站\n取件码 1108' });
+  });
+
   it('选了父节点又选了它的子项：只算父节点（子项跟着走）', () => {
     const clip = makeClip(base(), ['a', 'k1']);
     expect(clip?.roots).toEqual(['a']);

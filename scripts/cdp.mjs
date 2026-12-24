@@ -1,10 +1,20 @@
 // 桌面版测试共用：用临时数据目录启动 exe，通过 WebView2 调试接口（CDP）操作界面。
 
 import { spawn } from 'node:child_process';
+import { rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 
 export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** 删掉自测用的临时文件夹。浏览器刚关，文件还会被占着一会儿，多试几次，不然跑一次漏几十 MB */
+export function sweep(dir) {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 25, retryDelay: 200 });
+  } catch {
+    /* 还占着就算了 */
+  }
+}
 
 /**
  * 从 start 开始找一个现在能用的端口给 WebView2 调试接口。
@@ -42,9 +52,12 @@ export function launch(exe, dataDir, port, window = 'offscreen') {
   });
 }
 
+/** 当作看过新手教程了（还没打开网页时存不了，不用管） */
+export const TOURED = `try { if (!sessionStorage.getItem('qa.tour')) localStorage.setItem('lifeline.toured', '2'); } catch {}`;
+
 /** 连上窗口里的页面，返回 send / evaluate */
 export async function connect(port) {
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 300; i++) {
     try {
       const list = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
       const page = list.find((t) => t.type === 'page');
@@ -74,6 +87,13 @@ export async function connect(port) {
           if (r.result?.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails));
           return r.result?.result?.value;
         };
+        // 都当作看过新手教程了：它铺满整个窗口。要看第一次打开的样子，先记 sessionStorage 的 qa.tour
+        // 连上的时候可能还没打开网页：先 Page.enable，不然这一段不会跟着新页面跑
+        await send('Page.enable');
+        await send('Page.addScriptToEvaluateOnNewDocument', { source: TOURED });
+        // 连上时网页多半已经打开，教程也出来了：记上，再重新打开一次。换好了 qaOld 才是 0，正在换时什么也问不到
+        const late = await evaluate(`(() => { try { if (sessionStorage.getItem('qa.tour') || localStorage.getItem('lifeline.toured') === '2') return false; } catch { return false; } ${TOURED} window.qaOld = 1; location.reload(); return true; })()`);
+        for (let n = 0; late && n < 200 && (await evaluate('window.qaOld ?? 0')) !== 0; n++) await wait(30);
         // 每个窗口都当成有焦点：并行开几个时，后台的那些也收得到聚焦、失焦（不按回车点别处就保存靠的是失焦）
         await send('Emulation.setFocusEmulationEnabled', { enabled: true });
         return { ws, send, evaluate };
@@ -81,7 +101,7 @@ export async function connect(port) {
     } catch {
       /* 还没起来 */
     }
-    await wait(500);
+    await wait(100);
   }
   throw new Error('连不上 WebView2 调试接口');
 }

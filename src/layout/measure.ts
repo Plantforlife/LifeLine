@@ -1,8 +1,8 @@
 // 用 canvas 量文字宽度，估算节点卡片的宽高。
 // 卡片真实高度由 ResizeObserver 量出来回填，这里的估算只是第一帧用的；宽度直接用这里算的。
 
-import { EDIT_HINT, L, PLACEHOLDER_TITLE } from './constants';
-import type { LNode, NodeType } from '../model/types';
+import { EDIT_HINT, L, NOTE_HINT, PLACEHOLDER_TITLE } from './constants';
+import type { LNode } from '../model/types';
 import { firstLine, hasCheck, restLines, titleText } from '../model/types';
 import { shortDate, todayKey } from '../lib/dates';
 
@@ -106,7 +106,7 @@ export function metaIcons(n: LNode): { link: boolean; repeat: boolean } {
 /** 标题前的优先级记号：! / !! / !!!（只有待办有） */
 export const prioMark = (n: LNode): string => (n.type === 'todo' && n.priority > 0 ? '!'.repeat(n.priority) + ' ' : '');
 
-const money = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(2));
+export const money = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(2));
 
 /** 购物卡片底部：单价；数量 2 个以上时加上数量和小计 */
 export function priceText(n: LNode): string | null {
@@ -125,8 +125,10 @@ export interface CardParts {
   markdown: string | null;
   /** 第一行（不含优先级记号和路径） */
   head: string;
-  /** 第一行下面的小字（待办的其余几行、日程的备注） */
+  /** 第一行下面的小字（以前写的待办的其余几行、日程的第二行） */
   small: string[];
+  /** 备注 */
+  note: string;
   /** 日程的地点 */
   place: string;
   /** 购物的价格 */
@@ -137,7 +139,7 @@ export interface CardParts {
 
 export function cardParts(n: LNode): CardParts {
   const tags = n.tags.length ? n.tags.map((t) => '#' + t).join(' ') : '';
-  const base = { check: hasCheck(n), icon: n.type === 'event' || n.type === 'shopping', tags, place: '', price: null, small: [] as string[] };
+  const base = { check: hasCheck(n), icon: n.type === 'event' || n.type === 'shopping', tags, place: '', price: null, small: [] as string[], note: n.note.trimEnd() };
   if (n.type === 'text') return { ...base, markdown: n.title, head: firstLine(n.title) };
   if (n.type === 'shopping') return { ...base, markdown: null, head: n.title.split('\n').join(' '), price: priceText(n) };
   const rest = restLines(n.title).replace(/\n+$/, '');
@@ -190,20 +192,18 @@ export function metaBelow(n: LNode, progress: string | null, crumb?: string): bo
   return metaW + L.GAP > (L.NODE_MAX_W - base) * 0.4;
 }
 
-/** 编辑框里的提示文字 */
-export const editHint = (type: NodeType): string => (type === 'text' ? EDIT_HINT.text : EDIT_HINT.other);
-
 /**
  * 正在编辑的卡片宽度：按编辑框里的原文量（Markdown 符号也算），空的时候按提示文字量。
  * 打字时卡片跟着变宽，不会挤在最小宽度里一行只有几个字。标题右边的小图标和小字编辑时也在，要算上。
+ * note：正在写的备注，没在写是 null
  */
-export function editorWidth(n: LNode, text: string, progress: string | null = null): number {
+export function editorWidth(n: LNode, text: string, progress: string | null = null, note: string | null = null): number {
   const metaW = n.type === 'text' || metaBelow(n, progress) ? 0 : metaWidth(n, progress);
-  const base = chromeWidth(cardParts(n)) + (metaW ? metaW + L.GAP : 0);
-  const src = text || editHint(n.type);
+  const base = chromeWidth(cardParts(n));
   // 多留几像素给光标，免得刚好放满一行时被挤到下一行
-  const longest = Math.max(...src.split('\n').map((l) => Math.ceil(textWidth(l)) + 4));
-  return Math.min(n.type === 'text' ? L.TEXT_MAX_W : L.NODE_MAX_W, Math.max(L.NODE_MIN_W, base + longest));
+  const longest = (s: string, size?: number) => Math.max(...s.split('\n').map((l) => Math.ceil(textWidth(l, size)) + 4));
+  const body = Math.ceil(textWidth(prioMark(n))) + longest(text || EDIT_HINT) + (metaW ? metaW + L.GAP : 0);
+  return Math.min(n.type === 'text' ? L.TEXT_MAX_W : L.NODE_MAX_W, Math.max(L.NODE_MIN_W, base + body, note === null ? 0 : base + longest(note || NOTE_HINT, L.SMALL_FONT)));
 }
 
 /** 列表每一级缩进多少、引用的竖线占多少、列表里的勾选框占多少（对应 app.css 里 .card-md 的 ul、blockquote、input） */
@@ -228,15 +228,18 @@ export function nodeSize(n: LNode, progress: string | null, crumb?: string): { w
   const base = chromeWidth(p);
   const metaW = metaWidth(n, progress);
   const smallW = (s: string) => Math.ceil(textWidth(s, L.SMALL_FONT)) + 2;
+  const note = p.note ? p.note.split('\n') : [];
+  const noteW = Math.max(0, ...note.map(smallW));
+  const noteLines = (avail: number) => Math.min(L.NOTE_LINES, note.reduce((s, l) => s + lineCount(l || ' ', avail, L.SMALL_FONT), 0));
 
   if (p.markdown !== null) {
     // 文字：宽度按最长的一行估，高度按行数估（标题、列表的真实高度靠 ResizeObserver 量）
     const lines = ((crumb ?? '') + (p.markdown || PLACEHOLDER_TITLE)).split('\n').map(mdLine);
     const longest = Math.max(...lines.map((l) => l.left + Math.ceil(textWidth(l.text, l.size)) + 2));
     const footer = p.tags || metaW ? smallW(p.tags) + (metaW ? metaW + L.GAP : 0) : 0;
-    const w = Math.min(L.TEXT_MAX_W, Math.max(L.NODE_MIN_W, base + longest, base + footer));
+    const w = Math.min(L.TEXT_MAX_W, Math.max(L.NODE_MIN_W, base + longest, base + footer, base + noteW));
     const rows = lines.reduce((s, l) => s + (l.text.trim() ? lineCount(l.text, w - base - l.left, l.size) : 0.5), 0);
-    return { w, h: Math.round(L.PAD_Y * 2 + Math.max(1, rows) * L.LINE_H + (footer ? L.SMALL_H + L.FOOT_GAP : 0)) };
+    return { w, h: Math.round(L.PAD_Y * 2 + Math.max(1, rows) * L.LINE_H + noteLines(w - base) * L.SMALL_H + (footer ? L.SMALL_H + L.FOOT_GAP : 0)) };
   }
 
   const head = prioMark(n) + (crumb ?? '') + (p.head || PLACEHOLDER_TITLE);
@@ -245,7 +248,7 @@ export function nodeSize(n: LNode, progress: string | null, crumb?: string): { w
   const extra = [...p.small, p.tags].filter(Boolean);
   // 价格用等宽字体显示，按等宽量
   const priceW = p.price ? Math.ceil(textWidth(p.price, L.SMALL_FONT, true)) + 2 : 0;
-  const extraW = Math.max(0, ...extra.map(smallW), priceW, p.place ? smallW(p.place) + PLACE_ICON + 4 : 0);
+  const extraW = Math.max(noteW, ...extra.map(smallW), priceW, p.place ? smallW(p.place) + PLACE_ICON + 4 : 0);
   const w = Math.min(
     L.NODE_MAX_W,
     Math.max(L.NODE_MIN_W, base + headW + (below || !metaW ? 0 : metaW + L.GAP), base + extraW, below ? base + metaW : 0),
@@ -254,6 +257,7 @@ export function nodeSize(n: LNode, progress: string | null, crumb?: string): { w
   const headLines = lineCount(head, below || !metaW ? avail : Math.max(40, avail - metaW - L.GAP));
   const smallLines =
     p.small.reduce((s, l) => s + lineCount(l || ' ', avail, L.SMALL_FONT), 0) +
+    noteLines(avail) +
     (p.place ? 1 : 0) +
     (p.price ? 1 : 0) +
     (p.tags ? lineCount(p.tags, avail, L.SMALL_FONT) : 0);

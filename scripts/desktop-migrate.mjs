@@ -1,15 +1,15 @@
-// 数据迁移测试，两件事：0.3 的数据格式升级；1.0 改名以前的数据库文件 lifelist.db 能接着用。
+// 数据迁移测试，两件事：0.3 的数据格式升级；改名以前的数据库文件 lifelist.db 能接着用。
 // 前一件：在临时目录里放一份 0.3 格式的数据（备忘、想法、进行中、放弃、备注、在哪买、耗时……），
 // 启动程序，确认升级后内容一个不少、升级前单独备份了一份、修改历史里有升级记录，再开一次也不会重复升级。
 // 全程用临时数据目录，不碰正式数据。
 //
 // 用法：先 `npx tauri build --debug --no-bundle`，再 `node scripts/desktop-migrate.mjs [截图路径]`
 
-import { mkdtempSync, rmSync, existsSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, existsSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { connect, launch, wait, waitFor, freePort } from './cdp.mjs';
+import { connect, launch, sweep, wait, waitFor, freePort } from './cdp.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const exe = process.env.LIFELINE_EXE ?? join(root, 'src-tauri', 'target', 'debug', 'lifeline.exe');
@@ -95,11 +95,7 @@ try {
 } finally {
   app.kill();
   await wait(1000);
-  try {
-    rmSync(dataDir, { recursive: true, force: true });
-  } catch {
-    /* 文件可能还被占用 */
-  }
+  sweep(dataDir);
 }
 
 console.log(JSON.stringify(result, null, 2));

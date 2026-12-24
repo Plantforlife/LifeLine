@@ -2,9 +2,11 @@
 // 主干是 y = 0 的横线；今天的框左边是 x = 0，之后的日子往右排，之前的往左排。
 // 这样改动过去某天的内容只会推动更早的日子，今天附近的视图不会跳。
 // 每天的框分成主干上方、下方两块，不横穿主干；每列有一根竖线从主干长出来连到各个节点。
+// 还没定日子的（undated）也用它排：「日子」换成没想好、最近、过阵子、以后这几栏，都在主干下方。
 
 import type { LNode, NodeMap, Side } from '../model/types';
 import { byOrder, getIndex, subtree, type TreeIndex } from '../model/tree';
+import { WHENS, whenKey, whenOf } from '../model/when';
 import { progressOf } from '../model/actions';
 import { dayLabel } from '../lib/dates';
 import { FIRST_LINE, L } from './constants';
@@ -38,6 +40,8 @@ export interface FrameBox {
 
 export interface DayBox {
   date: string;
+  /** 未定的小时间轴：这是大概什么时候的哪一栏（真的日子没有这一项） */
+  when?: number;
   label: string;
   isToday: boolean;
   x: number;
@@ -52,8 +56,8 @@ export interface DayBox {
   columns: ColumnBox[];
   /** key = stackKey(列序号, 侧)，盒子按从主干往外的顺序 */
   stacks: Map<string, NodeBox[]>;
-  /** 竖线和主干的交点（x 坐标） */
-  joints: number[];
+  /** 竖线和主干的交点。col：哪一列的（列挪了，它跟着滑过去） */
+  joints: { col: number; x: number }[];
   empty: boolean;
 }
 
@@ -62,6 +66,11 @@ export interface Connector {
   d: string;
   date: string;
   kind: 'spine' | 'child';
+  /** 从哪长出来、往下还是往上、连到哪几个节点：多一根少一根时，折线照着它从原来的样子变过去（useFlow.ts） */
+  x: number;
+  y: number;
+  dir: 1 | -1;
+  to: { id: string; x: number; y: number }[];
 }
 
 export interface Layout {
@@ -94,6 +103,8 @@ export interface LayoutOptions {
   preview?: { parentId: string; w: number };
   /** 没事也显示的日子（跳到一个还没有事的日子时） */
   extraDays?: string[];
+  /** 排还没定日子的那些：固定这几栏，空着的也在 */
+  undated?: boolean;
 }
 
 /** 预览小节点的 id（不是真的节点） */
@@ -117,6 +128,7 @@ interface ColPlan {
 
 interface DayPlan {
   date: string;
+  when?: number;
   label: string;
   cols: ColPlan[];
   w: number;
@@ -124,7 +136,7 @@ interface DayPlan {
 }
 
 /** 一根竖线加若干横向短线；最后一个拐角是圆角。targets 按离起点由近到远排 */
-function branchPath(x: number, y0: number, targets: { x: number; y: number }[], dir: 1 | -1): string {
+export function branchPath(x: number, y0: number, targets: { x: number; y: number }[], dir: 1 | -1): string {
   const last = targets[targets.length - 1];
   const r = Math.max(0, Math.min(L.ELBOW_R, Math.abs(last.y - y0), last.x - x));
   let d = `M${x} ${y0}V${last.y - dir * r}Q${x} ${last.y} ${x + r} ${last.y}H${last.x}`;
@@ -153,9 +165,12 @@ function estimateSize(n: LNode, progress: string | null, crumb: string | undefin
   return v;
 }
 
-function planDay(idx: TreeIndex, date: string, opts: LayoutOptions, progress: Map<string, string>): DayPlan {
-  const roots = idx.roots.get(date) ?? [];
-  const values = [...new Set(roots.map((r) => r.col))].sort((a, b) => a - b);
+function planDay(idx: TreeIndex, date: string, opts: LayoutOptions, progress: Map<string, string>, when?: number): DayPlan {
+  const undated = when !== undefined;
+  const roots = undated ? idx.undated.filter((r) => whenOf(r) === when) : (idx.roots.get(date) ?? []);
+  // 还没定日子的一栏就是一列，都在主干下方
+  const at = (r: LNode): { col: number; side: Side } => (undated ? { col: when, side: 'below' } : r);
+  const values = [...new Set(roots.map((r) => at(r).col))].sort((a, b) => a - b);
   const sizeOf = (n: LNode) => {
     const est = estimateSize(n, progress.get(n.id) ?? null, opts.crumbs?.get(n.id), !!opts.compact);
     const ed = opts.editing?.id === n.id ? opts.editing : null;
@@ -178,7 +193,7 @@ function planDay(idx: TreeIndex, date: string, opts: LayoutOptions, progress: Ma
         }
       };
       roots
-        .filter((r) => r.col === value && r.side === side)
+        .filter((r) => at(r).col === value && at(r).side === side)
         .sort(byOrder)
         .forEach((r) => walk(r, 0));
       return items;
@@ -188,12 +203,12 @@ function planDay(idx: TreeIndex, date: string, opts: LayoutOptions, progress: Ma
     const w = Math.max(0, ...below.map((it) => it.depth * L.INDENT + it.w), ...above.map((it) => it.depth * L.INDENT + it.w));
     return { value, below, above, w };
   });
-  const label = dayLabel(date, opts.today);
+  const label = undated ? WHENS[when].label : dayLabel(date, opts.today);
   const pillW = Math.ceil(textWidth(label, 12)) + L.PILL_PAD_X * 2;
   const content = cols.reduce((s, c) => s + c.w, 0) + Math.max(0, cols.length - 1) * L.COL_GAP;
   let w = Math.max(content + L.FRAME_PAD_X * 2, pillW + L.FRAME_PAD_X * 2);
-  if (!cols.length) w = Math.max(w, L.EMPTY_W);
-  return { date, label, cols, w, pillW };
+  if (!cols.length) w = Math.max(w, undated ? L.WHEN_EMPTY_W : L.EMPTY_W);
+  return { date, when, label, cols, w, pillW };
 }
 
 export function computeLayout(nodes: NodeMap, opts: LayoutOptions): Layout {
@@ -203,31 +218,34 @@ export function computeLayout(nodes: NodeMap, opts: LayoutOptions): Layout {
   const folds = new Map<string, number>();
   for (const pid of idx.children.keys()) {
     const n = nodes[pid];
-    if (!n) continue;
+    if (!n || (n.date === null) !== !!opts.undated) continue;
     if (!opts.crumbs) folds.set(pid, n.collapsed ? subtree(nodes, pid).length - 1 : 0);
     if (!opts.showProgress && !n.collapsed) continue;
     const p = progressOf(nodes, pid);
     if (p) progress.set(pid, `${p.done}/${p.total}`);
   }
 
-  const dates = new Set<string>(idx.roots.keys());
-  if (opts.includeToday !== false) dates.add(opts.today);
+  const dates = new Set<string>(opts.undated ? WHENS.map((x) => whenKey(x.col)) : idx.roots.keys());
+  if (!opts.undated && opts.includeToday !== false) dates.add(opts.today);
   for (const d of opts.extraDays ?? []) dates.add(d);
   const sorted = [...dates].sort();
-  const plans = sorted.map((d) => planDay(idx, d, opts, progress));
+  const plans = opts.undated ? WHENS.map((x) => planDay(idx, whenKey(x.col), opts, progress, x.col)) : sorted.map((d) => planDay(idx, d, opts, progress));
+  const gap = opts.undated ? L.WHEN_GAP : L.DAY_GAP;
 
-  // 锚点：今天；不显示今天时用今天之后最近的一天，都在今天之前就用最后一天
-  let ai = sorted.indexOf(opts.today);
+  // 锚点：今天；不显示今天时用今天之后最近的一天，都在今天之前就用最后一天。未定的从第一栏开始往右排
+  let ai = opts.undated ? 0 : sorted.indexOf(opts.today);
   if (ai < 0) {
     ai = sorted.findIndex((d) => d > opts.today);
     if (ai < 0) ai = sorted.length - 1;
   }
   const xs: number[] = new Array(sorted.length).fill(0);
-  for (let i = ai + 1; i < sorted.length; i++) xs[i] = xs[i - 1] + plans[i - 1].w + L.DAY_GAP;
-  for (let i = ai - 1; i >= 0; i--) xs[i] = xs[i + 1] - L.DAY_GAP - plans[i].w;
+  for (let i = ai + 1; i < sorted.length; i++) xs[i] = xs[i - 1] + plans[i - 1].w + gap;
+  for (let i = ai - 1; i >= 0; i--) xs[i] = xs[i + 1] - gap - plans[i].w;
 
   const boxes = new Map<string, NodeBox>();
   const connectors: Connector[] = [];
+  const link = (id: string, date: string, kind: Connector['kind'], x: number, y: number, dir: 1 | -1, to: Connector['to']) =>
+    connectors.push({ id, date, kind, d: branchPath(x, y, to, dir), x, y, dir, to });
   let preview: NodeBox | null = null;
   const days: DayBox[] = [];
   const dayByDate = new Map<string, DayBox>();
@@ -237,7 +255,7 @@ export function computeLayout(nodes: NodeMap, opts: LayoutOptions): Layout {
     const dx = xs[di];
     const stacks = new Map<string, NodeBox[]>();
     const columns: ColumnBox[] = [];
-    const joints: number[] = [];
+    const joints: DayBox['joints'] = [];
     let aboveTop = 0;
     let belowBottom = 0;
     let cx = dx + L.FRAME_PAD_X;
@@ -283,12 +301,7 @@ export function computeLayout(nodes: NodeMap, opts: LayoutOptions): Layout {
         const roots = out.filter((b) => b.depth === 0);
         if (roots.length) {
           hasRoots = true;
-          connectors.push({
-            id: `spine:${plan.date}:${ci}:${side}`,
-            date: plan.date,
-            kind: 'spine',
-            d: branchPath(spineX, 0, roots.map((b) => ({ x: b.x, y: b.y + firstLine })), dir),
-          });
+          link(`spine:${plan.date}:${c.value}:${side}`, plan.date, 'spine', spineX, 0, dir, roots.map((b) => ({ id: b.id, x: b.x, y: b.y + firstLine })));
         }
 
         // 父节点到子项的折线，每个父节点一条
@@ -302,21 +315,12 @@ export function computeLayout(nodes: NodeMap, opts: LayoutOptions): Layout {
         for (const [pid, kidsBoxes] of childrenOf) {
           const p = boxes.get(pid);
           if (!p) continue;
-          connectors.push({
-            id: `child:${pid}`,
-            date: plan.date,
-            kind: 'child',
-            d: branchPath(
-              p.x + L.ELBOW_X,
-              side === 'below' ? p.y + p.h : p.y,
-              // 预览的小节点只有一行小字，连到它的中间
-              kidsBoxes.map((b) => ({ x: b.x, y: b.y + (b.id === PREVIEW_ID ? b.h / 2 : firstLine) })),
-              dir,
-            ),
-          });
+          // 预览的小节点只有一行小字，连到它的中间
+          const to = kidsBoxes.map((b) => ({ id: b.id, x: b.x, y: b.y + (b.id === PREVIEW_ID ? b.h / 2 : firstLine) }));
+          link(`child:${pid}`, plan.date, 'child', p.x + L.ELBOW_X, side === 'below' ? p.y + p.h : p.y, dir, to);
         }
       }
-      if (hasRoots) joints.push(spineX);
+      if (hasRoots) joints.push({ col: c.value, x: spineX });
       cx += c.w + L.COL_GAP;
     });
 
@@ -332,6 +336,7 @@ export function computeLayout(nodes: NodeMap, opts: LayoutOptions): Layout {
 
     const day: DayBox = {
       date: plan.date,
+      when: plan.when,
       label: plan.label,
       isToday: plan.date === opts.today,
       x: dx,

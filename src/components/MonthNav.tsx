@@ -5,18 +5,11 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useStore } from '../store/store';
 import { refs } from '../store/refs';
 import { dayAtX } from '../layout/layout';
-import { todayKey } from '../lib/dates';
+import { shiftMonth, todayKey } from '../lib/dates';
+import { MonthGrid } from './MonthGrid';
+import { Pop } from './Pop';
 
 const noFocus = (e: React.MouseEvent) => e.preventDefault();
-const pad = (n: number) => String(n).padStart(2, '0');
-const monthKey = (y: number, m: number) => `${y}-${pad(m)}`;
-const WEEK = ['一', '二', '三', '四', '五', '六', '日'];
-
-function shift(ym: string, delta: number): string {
-  const [y, m] = ym.split('-').map(Number);
-  const d = new Date(y, m - 1 + delta, 1);
-  return monthKey(d.getFullYear(), d.getMonth() + 1);
-}
 
 /** 视口中间那一天所在的月份 */
 function centerMonth(): string {
@@ -42,7 +35,6 @@ function jumpMonth(ym: string, dir: 1 | -1) {
 }
 
 function Calendar({ initial, onClose }: { initial: string; onClose: () => void }) {
-  const [ym, setYm] = useState(initial);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const close = (e: PointerEvent) => {
@@ -57,50 +49,15 @@ function Calendar({ initial, onClose }: { initial: string; onClose: () => void }
     };
   }, [onClose]);
 
-  const [y, m] = ym.split('-').map(Number);
-  const first = new Date(y, m - 1, 1);
-  const lead = (first.getDay() + 6) % 7;
-  const daysIn = new Date(y, m, 0).getDate();
-  const has = new Set(refs.layout?.days.filter((d) => !d.empty).map((d) => d.date) ?? []);
-  const today = todayKey();
-  const cells: (string | null)[] = [...Array(lead).fill(null), ...Array.from({ length: daysIn }, (_, i) => `${ym}-${pad(i + 1)}`)];
-
   return (
-    <div className="calendar" ref={ref} role="dialog" aria-label="选日期跳转">
-      <div className="cal-head">
-        <button className="icon-btn" onClick={() => setYm(shift(ym, -1))} aria-label="上个月">
-          <ChevronLeft size={16} strokeWidth={1.5} />
-        </button>
-        <span className="cal-title">
-          {y} 年 {m} 月
-        </span>
-        <button className="icon-btn" onClick={() => setYm(shift(ym, 1))} aria-label="下个月">
-          <ChevronRight size={16} strokeWidth={1.5} />
-        </button>
-      </div>
-      <div className="cal-grid">
-        {WEEK.map((w) => (
-          <span key={w} className="cal-week">
-            {w}
-          </span>
-        ))}
-        {cells.map((key, i) =>
-          key ? (
-            <button
-              key={key}
-              className={`cal-day${key === today ? ' today' : ''}${has.has(key) ? ' has' : ''}`}
-              onClick={() => {
-                useStore.getState().jumpTo(key);
-                onClose();
-              }}
-            >
-              {Number(key.slice(8))}
-            </button>
-          ) : (
-            <span key={'e' + i} />
-          ),
-        )}
-      </div>
+    <Pop className="calendar" ref={ref} role="dialog" aria-label="选日期跳转">
+      <MonthGrid
+        start={initial}
+        onPick={(key) => {
+          useStore.getState().jumpTo(key);
+          onClose();
+        }}
+      />
       <div className="cal-foot">
         <button
           className="link-btn"
@@ -112,7 +69,7 @@ function Calendar({ initial, onClose }: { initial: string; onClose: () => void }
           回到今天
         </button>
       </div>
-    </div>
+    </Pop>
   );
 }
 
@@ -127,13 +84,13 @@ export function MonthNav() {
   const label = y === Number(todayKey().slice(0, 4)) ? `${m} 月` : `${y} 年 ${m} 月`;
   return (
     <div className="month-nav">
-      <button className="tool" onMouseDown={noFocus} onClick={() => jumpMonth(shift(ym, -1), -1)} title="上个月" aria-label="上个月">
+      <button className="tool" onMouseDown={noFocus} onClick={() => jumpMonth(shiftMonth(ym, -1), -1)} title="上个月" aria-label="上个月">
         <ChevronLeft size={16} strokeWidth={1.5} />
       </button>
       <button className={`tool month-label${open ? ' on' : ''}`} onMouseDown={noFocus} onClick={() => setOpen((v) => !v)} title="选日期跳转">
         {label}
       </button>
-      <button className="tool" onMouseDown={noFocus} onClick={() => jumpMonth(shift(ym, 1), 1)} title="下个月" aria-label="下个月">
+      <button className="tool" onMouseDown={noFocus} onClick={() => jumpMonth(shiftMonth(ym, 1), 1)} title="下个月" aria-label="下个月">
         <ChevronRight size={16} strokeWidth={1.5} />
       </button>
       {open && <Calendar initial={ym} onClose={() => setOpen(false)} />}

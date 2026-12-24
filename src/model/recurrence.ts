@@ -45,6 +45,15 @@ function hasPending(nodes: NodeMap, n: LNode): boolean {
   return Object.values(nodes).some((x) => x.id !== n.id && (x.seriesId ?? x.id) === sid && isActive(x));
 }
 
+/**
+ * 下一次的编号由「哪一串、哪一天」定下来：两台设备断着网各自勾了完成，合到一起还是同一条，不会变成两份。
+ * 这个编号已经有了（比如之前那次还在）就另起一个。
+ */
+function nextId(tx: Tx, from: string, date: string): string {
+  const id = `${from.split('@')[0]}@${date}`;
+  return tx.get(id) ? newId() : id;
+}
+
 export function nextDateOf(n: LNode, today: string = todayKey()): string | null {
   if (!n.repeat || !n.date) return null;
   return nextOccurrence(n.repeat, n.date > today ? n.date : today);
@@ -89,7 +98,7 @@ export function resolveStatus(
     const deadline = n.deadline && n.date ? addDays(date, daysBetween(n.date, n.deadline)) : null;
     const clone: LNode = {
       ...n,
-      id: newId(),
+      id: nextId(tx, seriesId, date),
       status: 'todo',
       completedAt: null,
       date,
@@ -111,7 +120,7 @@ export function resolveStatus(
         for (const k of kids(nodes, fromId)) {
           const c: LNode = {
             ...k,
-            id: newId(),
+            id: nextId(tx, k.id, date),
             status: 'todo',
             completedAt: null,
             date,

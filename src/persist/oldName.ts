@@ -1,4 +1,4 @@
-// 1.0 以前这个程序叫 Lifelist，界面设置记在 localStorage 的 lifelist.* 里：改成新名字接着用。
+// 这个程序以前叫 Lifelist，界面设置记在 localStorage 的 lifelist.* 里：改成新名字接着用。
 // 要赶在读设置之前，所以 main.tsx 里第一个引入它。
 
 const OLD = 'lifelist.';

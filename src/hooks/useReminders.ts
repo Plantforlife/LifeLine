@@ -1,10 +1,11 @@
 // 提醒：程序开着时每 15 秒检查一次到了时刻的待办和日程，弹系统通知（设置里可以关掉）。
-// 程序关着时不提醒；重新打开时把关着期间错过的提醒汇总成一条通知。
+// 程序关着时不提醒；重新打开时把关着期间错过的提醒汇总成一条通知（网页不汇总：隔几天才打开一次是常事，别的设备上也提醒过了）。
 // 点通知能不能直接定位到节点取决于系统，所以另外在窗口重新获得焦点时定位到最近提醒的那个节点。
 
 import { useEffect } from 'react';
-import { useStore } from '../store/store';
+import { ownNodes, useStore } from '../store/store';
 import { dueBetween, fireKey, type Fire } from '../lib/reminders';
+import { notify } from '../lib/notify';
 import { isTauri } from '../persist/env';
 
 const FIRED_KEY = 'lifeline.fired';
@@ -33,21 +34,6 @@ function saveFired(m: Map<string, number>) {
   }
 }
 
-async function notify(title: string, body: string) {
-  try {
-    if (isTauri) {
-      const n = await import('@tauri-apps/plugin-notification');
-      let ok = await n.isPermissionGranted();
-      if (!ok) ok = (await n.requestPermission()) === 'granted';
-      if (ok) n.sendNotification({ title, body });
-    } else if ('Notification' in window && Notification.permission === 'granted') {
-      new Notification(title, { body });
-    }
-  } catch {
-    /* 通知失败不影响别的 */
-  }
-}
-
 const hm = (at: number) => {
   const d = new Date(at);
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -70,7 +56,7 @@ export function useReminders() {
 
     /** 一次攒了好几个提醒：汇总成一条通知 */
     const summarize = (list: Fire[], when: string) => {
-      const nodes = useStore.getState().nodes;
+      const nodes = ownNodes();
       const names = list
         .slice(0, 3)
         .map((f) => nodes[f.id]?.title.split('\n')[0] || '未命名')
@@ -82,15 +68,15 @@ export function useReminders() {
     };
 
     // 关着的时候错过的提醒
-    if (seen && useStore.getState().notifyAtTime) {
-      const missed = dueBetween(useStore.getState().nodes, seen, last).filter((f) => !fired.has(fireKey(f)));
+    if (isTauri && seen && useStore.getState().notifyAtTime) {
+      const missed = dueBetween(ownNodes(), seen, last).filter((f) => !fired.has(fireKey(f)));
       if (missed.length) summarize(missed, '关着的时候');
     }
 
     const tick = () => {
       const now = Date.now();
       const gap = now - last;
-      const due = dueBetween(useStore.getState().nodes, last, now).filter((f) => !fired.has(fireKey(f)));
+      const due = dueBetween(ownNodes(), last, now).filter((f) => !fired.has(fireKey(f)));
       last = now;
       localStorage.setItem(SEEN_KEY, String(now));
       if (!due.length || !useStore.getState().notifyAtTime) return;
@@ -99,7 +85,7 @@ export function useReminders() {
         summarize(due, '电脑睡眠时');
         return;
       }
-      const nodes = useStore.getState().nodes;
+      const nodes = ownNodes();
       for (const f of due) {
         const n = nodes[f.id];
         if (!n) continue;

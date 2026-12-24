@@ -6,9 +6,11 @@ export const L = {
   NODE_MAX_W: 400,
   /** 文字类型（整段 Markdown）可以宽一点 */
   TEXT_MAX_W: 480,
-  /** 小字（待办其余几行、日程备注、购物价格、标签）的字号和行高 */
+  /** 小字（备注、地点、购物价格、标签）的字号和行高 */
   SMALL_FONT: 12,
   SMALL_H: 18,
+  /** 备注在卡片上最多露几行，对应样式里 .small.note 的 line-clamp */
+  NOTE_LINES: 4,
   /** 最底下一行（标签、文字类型的小图标）和上面隔开一点，对应样式里 .small.foot 的 margin-top */
   FOOT_GAP: 2,
   /** 卡片左右内边距 */
@@ -45,6 +47,9 @@ export const L = {
   /** 空的今天框 */
   EMPTY_W: 168,
   EMPTY_BELOW: 76,
+  /** 未定的小时间轴：几栏都摆着，栏和栏挨得近一点，空的也窄一点 */
+  WHEN_GAP: 16,
+  WHEN_EMPTY_W: 124,
   /** 拖到节点上时预览的小节点高度 */
   MINI_H: 24,
 };
@@ -54,8 +59,8 @@ export const FIRST_LINE = L.PAD_Y + L.LINE_H / 2;
 
 export const PLACEHOLDER_TITLE = '未命名';
 
-/** 编辑框里的提示文字；空卡片编辑时按它的长度定宽，一行放得下 */
-export const EDIT_HINT = {
-  text: '写点什么，支持 Markdown；按 ` 填属性',
-  other: '输入内容；按 ` 填属性',
-};
+/** 空着的备注框里的提示 */
+export const NOTE_HINT = '备注';
+
+/** 空着的正文框里的提示，哪种类型都一样；空卡片编辑时按它的长度定宽，一行放得下 */
+export const EDIT_HINT = '写点什么';

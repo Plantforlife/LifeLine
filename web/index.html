@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+    <meta name="theme-color" content="#141415" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <!-- 不用 black-translucent：iOS 26 起，用它的窗口会比屏幕矮一个状态栏，底下空一截（WebKit 313800）。
+         以前加到主屏幕的图标还是旧样式，mobile.css 里的 min-height 就是给它们的 -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+    <meta name="apple-mobile-web-app-title" content="LifeLine" />
+    <meta name="format-detection" content="telephone=no, date=no, address=no, email=no" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" href="/icon-192.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>LifeLine</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <!-- iPhone 的网页不能自己震，只有亲手点到系统的开关才会轻轻震一下。勾选圈是它的 label，点圈就是点它 -->
+    <input type="checkbox" switch id="tick" hidden />
+    <script type="module" src="../src/web/main.ts"></script>
+  </body>
+</html>

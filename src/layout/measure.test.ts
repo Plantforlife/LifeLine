@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { compactSize, editHint, editorWidth, metaBelow, nodeSize, priceText, textWidth } from './measure';
-import { L } from './constants';
+import { compactSize, editorWidth, metaBelow, nodeSize, priceText, textWidth } from './measure';
+import { EDIT_HINT, L } from './constants';
 import { n } from '../test/helpers';
+import type { LNode } from '../model/types';
 
 const busy = {
   type: 'todo' as const,
@@ -76,6 +77,37 @@ describe('各类型的卡片', () => {
   });
 });
 
+describe('备注', () => {
+  const tall = (p: Partial<LNode>) => nodeSize(n('a', { title: '买菜', ...p }), null);
+  const lines = (k: number) => Array.from({ length: k }, (_, i) => `第 ${i + 1} 行`).join('\n');
+
+  it('所有类型都有：正文下面，一行小字一行高', () => {
+    for (const type of ['text', 'todo', 'event', 'shopping'] as const) {
+      const { h } = tall({ type });
+      expect(tall({ type, note: '带袋子' }).h).toBe(h + L.SMALL_H);
+      expect(tall({ type, note: lines(3) }).h).toBe(h + 3 * L.SMALL_H);
+    }
+  });
+
+  it('太长的只露几行', () => {
+    expect(tall({ note: lines(20) }).h).toBe(tall({}).h + L.NOTE_LINES * L.SMALL_H);
+    expect(tall({ note: '一句写得特别长的备注'.repeat(40) }).h).toBe(tall({}).h + L.NOTE_LINES * L.SMALL_H);
+  });
+
+  it('比正文长时卡片跟着变宽，不超过最大宽度', () => {
+    const note = '地址在菜鸟驿站，取件码写在短信里';
+    expect(tall({ note }).w).toBeGreaterThan(tall({}).w);
+    expect(tall({ note: note.repeat(5) }).w).toBe(L.NODE_MAX_W);
+  });
+
+  it('正在写备注：按备注的字定宽', () => {
+    const x = n('', { type: 'todo' });
+    const long = '地址在菜鸟驿站，取件码写在短信里，记得带身份证';
+    expect(editorWidth(x, '取快递', null, long)).toBeGreaterThan(editorWidth(x, '取快递'));
+    expect(editorWidth(x, '取快递', null, '')).toBe(editorWidth(x, '取快递'));
+  });
+});
+
 describe('Markdown 卡片的宽度', () => {
   const width = (title: string) => nodeSize(n('t', { type: 'text', title }), null).w;
   const line = '日子是一天一天过的，事情是一件一件做的';
@@ -100,9 +132,8 @@ describe('编辑中的卡片宽度', () => {
   it('空的时候按提示文字定宽，提示一行放得下', () => {
     const t = n('', { type: 'text' });
     const w = editorWidth(t, '');
-    expect(w).toBeGreaterThan(L.NODE_MIN_W);
-    expect(w).toBeLessThan(L.TEXT_MAX_W);
-    expect(w).toBeGreaterThanOrEqual(L.PAD_X * 2 + textWidth(editHint('text')));
+    expect(w).toBeGreaterThanOrEqual(L.NODE_MIN_W);
+    expect(w).toBeGreaterThanOrEqual(L.PAD_X * 2 + textWidth(EDIT_HINT));
   });
 
   it('跟着输入变宽，按最长的一行算，不超过最大宽度', () => {

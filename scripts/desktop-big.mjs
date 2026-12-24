@@ -34,7 +34,7 @@ for (let i = 0; i < nodes.length; i += 500) {
   await cdp.evaluate(`window.__TAURI_INTERNALS__.invoke('db_apply', { changes: ${JSON.stringify(nodes.slice(i, i + 500).map((n) => ({ id: n.id, before: null, after: n })))} })`);
 }
 // 测试数据里的时刻不弹系统通知
-await cdp.evaluate(`localStorage.setItem('lifeline.settings', JSON.stringify({ themePref: 'dark', showProgress: true, panelCollapsed: false, notifyAtTime: false }))`);
+await cdp.evaluate(`localStorage.setItem('lifeline.settings', JSON.stringify({ themePref: 'dark', showProgress: true, panelCollapsed: false, panelBig: true, notifyAtTime: false }))`);
 await cdp.evaluate(`window.__TAURI_INTERNALS__.invoke('plugin:window|close', { label: 'main' })`).catch(() => {});
 await new Promise((res) => {
   app.once('exit', res);

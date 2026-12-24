@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Copy, LocateFixed, Minus, Monitor, Moon, Redo2, Settings2, Square, Sun, Undo2, X } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { useStore, type ThemePref } from '../store/store';
-import { isTauri, repo, type DataInfo } from '../persist/repo';
-import { files } from '../persist/files';
+import { isTauri } from '../persist/env';
+import { rollKeys } from '../lib/roam';
 import { overdueIds } from '../model/overdue';
+import { useTips } from '../hooks/useKey';
 import { useToday } from '../hooks/useToday';
+import { useTrouble } from '../sync/session';
 import { MonthNav } from './MonthNav';
 import { SearchButton } from './Search';
 
@@ -13,11 +15,6 @@ const noFocus = (e: React.MouseEvent) => e.preventDefault();
 
 const THEME_NEXT: Record<ThemePref, ThemePref> = { dark: 'light', light: 'system', system: 'dark' };
 const THEME_LABEL: Record<ThemePref, string> = { system: '跟随系统', light: '浅色', dark: '深色' };
-
-/** 网盘同步目录的特征：数据库放进去可能被同步程序弄坏 */
-const CLOUD = /onedrive|icloud|dropbox|google ?drive|坚果云|nutstore|baidunetdisk|百度网盘|synologydrive|阿里云盘/i;
-
-const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export function WindowControls() {
   const [max, setMax] = useState(false);
@@ -47,159 +44,12 @@ export function WindowControls() {
   );
 }
 
-function SettingsMenu({ onClose }: { onClose: () => void }) {
-  const showProgress = useStore((s) => s.showProgress);
-  const notifyAtTime = useStore((s) => s.notifyAtTime);
-  const [info, setInfo] = useState<DataInfo | null>(null);
-  const [busy, setBusy] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  const st = useStore.getState();
-
-  const refresh = () =>
-    repo
-      .info()
-      .then(setInfo)
-      .catch((e) => st.showToast('读取数据位置失败：' + msg(e)));
-
-  useEffect(() => {
-    refresh();
-    const close = (e: PointerEvent) => {
-      if (!ref.current?.contains(e.target as Node) && !(e.target as HTMLElement).closest('.settings-btn')) onClose();
-    };
-    window.addEventListener('pointerdown', close);
-    return () => window.removeEventListener('pointerdown', close);
-  }, [onClose]);
-
-  const run = async (fn: () => Promise<void>) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await fn();
-    } catch (e) {
-      st.showToast(msg(e));
-    } finally {
-      setBusy(false);
-      refresh();
-    }
-  };
-
-  const moveData = () =>
-    run(async () => {
-      const dir = await files.pickFolder('选一个放数据库的文件夹');
-      if (!dir) return;
-      if (CLOUD.test(dir)) {
-        const ok = await files.confirm(
-          '这个文件夹看起来是网盘同步目录。网盘可能在数据库写入时同步，把文件弄坏。还是要放在这里吗？',
-          '换数据位置',
-        );
-        if (!ok) return;
-      }
-      const path = await repo.moveData(dir);
-      st.showToast('数据库已移到 ' + path + '（原来的文件还留在原处）');
-    });
-
-  const pickBackupDir = () =>
-    run(async () => {
-      const dir = await files.pickFolder('选一个放备份的文件夹');
-      if (!dir) return;
-      await repo.setBackupDir(dir);
-      st.showToast('备份文件夹已更改');
-    });
-
-  const backupNow = () =>
-    run(async () => {
-      const path = await repo.backupNow();
-      st.showToast('已备份到 ' + path);
-    });
-
-  const exportJson = () =>
-    run(async () => {
-      const path = await repo.exportJson(Object.values(useStore.getState().nodes));
-      if (path) st.showToast('已导出到 ' + path);
-    });
-
-  const importJson = () =>
-    run(async () => {
-      const list = await repo.importJson();
-      if (!list) return;
-      const n = st.importNodes(list);
-      st.showToast(`导入了 ${n} 项`, 'undo');
-    });
-
-  return (
-    <div className="menu-pop" ref={ref}>
-      <div className="menu-section">显示</div>
-      <label className="check-row">
-        <input type="checkbox" checked={showProgress} onChange={(e) => st.setShowProgress(e.target.checked)} />
-        父节点显示子项进度
-      </label>
-      <label className="check-row">
-        <input type="checkbox" checked={notifyAtTime} onChange={(e) => st.setNotifyAtTime(e.target.checked)} />
-        待办、日程到了时刻发系统通知
-      </label>
-      <button
-        className="menu-row"
-        onClick={() => {
-          onClose();
-          st.setHelp(true);
-        }}
-      >
-        鼠标和键盘操作
-        <kbd>F1</kbd>
-      </button>
-
-      <div className="menu-section">数据</div>
-      <div className="menu-item">
-        <div className="menu-label">数据库</div>
-        <div className="path">{info?.dbPath ?? '…'}</div>
-        {info?.supported && (
-          <div className="menu-actions">
-            <button className="link-btn" disabled={busy} onClick={moveData}>
-              换位置…
-            </button>
-          </div>
-        )}
-      </div>
-      <div className="menu-item">
-        <div className="menu-label">自动备份</div>
-        {info?.supported ? (
-          <>
-            <div className="menu-text">每天第一次打开时备份一份，保留最近 {info.keep} 份</div>
-            <div className="path">{info.backupDir}</div>
-            {info.lastBackup && <div className="menu-text">最近一次：{info.lastBackup}</div>}
-            <div className="menu-actions">
-              <button className="link-btn" disabled={busy} onClick={backupNow}>
-                立即备份
-              </button>
-              <button className="link-btn" disabled={busy} onClick={pickBackupDir}>
-                换文件夹…
-              </button>
-            </div>
-          </>
-        ) : (
-          <div className="menu-text">浏览器预览里不能备份，桌面版才有</div>
-        )}
-      </div>
-      <div className="menu-item">
-        <div className="menu-label">导出和导入</div>
-        <div className="menu-actions">
-          <button className="link-btn" disabled={busy} onClick={exportJson}>
-            导出 JSON…
-          </button>
-          <button className="link-btn" disabled={busy} onClick={importJson}>
-            导入 JSON…
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 /** 缩放比例单独一块：缩放、滑动时每一帧都变，别让整个顶栏跟着重画 */
 function ZoomLabel() {
   const pct = useStore((s) => Math.round(s.view.zoom * 100));
+  const roll = useStore((s) => rollKeys(s.wheel, 'zoom').join('+'));
   return (
-    <button className="tool zoom" onMouseDown={noFocus} onClick={() => useStore.getState().resetZoom()} title="Ctrl+滚轮缩放，点一下恢复 100%">
+    <button className="tool zoom" onMouseDown={noFocus} onClick={() => useStore.getState().resetZoom()} title={`${roll}缩放，点一下恢复 100%`}>
       {pct}%
     </button>
   );
@@ -221,8 +71,9 @@ export function TopBar() {
     const el = tabsRef.current?.querySelector<HTMLElement>('.tab.active');
     if (el) setSlide((p) => (p?.x === el.offsetLeft && p?.w === el.offsetWidth ? p : { x: el.offsetLeft, w: el.offsetWidth }));
   }, [mode, overdueCount]);
-  const [settings, setSettings] = useState(false);
-  const closeSettings = useCallback(() => setSettings(false), []);
+  const settings = useStore((s) => s.settings !== null);
+  const trouble = useTrouble();
+  const tip = useTips();
   const st = useStore.getState();
   const ThemeIcon = themePref === 'system' ? Monitor : themePref === 'light' ? Sun : Moon;
 
@@ -230,7 +81,9 @@ export function TopBar() {
     <header className="topbar" data-tauri-drag-region>
       <div className="brand" data-tauri-drag-region>
         <span className="logo" aria-hidden="true" />
-        LifeLine
+        <span className="word" data-tauri-drag-region>
+          LifeLine
+        </span>
         {testMode && (
           <span className="test-badge" title="用的是临时数据目录（LIFELINE_DATA_DIR），不是正式数据">
             测试数据
@@ -255,14 +108,14 @@ export function TopBar() {
       <SearchButton />
       <MonthNav />
       <div className="tools">
-        <button className="tool" onMouseDown={noFocus} onClick={() => st.goToday()} title="回到今天（Home）">
+        <button className="tool" onMouseDown={noFocus} onClick={() => st.goToday()} title={tip('today')}>
           <LocateFixed size={16} strokeWidth={1.5} />
-          今天
+          <span className="word">今天</span>
         </button>
-        <button className="tool" onMouseDown={noFocus} onClick={() => st.undo()} disabled={!canUndo} title="撤销（Ctrl+Z）" aria-label="撤销">
+        <button className="tool" onMouseDown={noFocus} onClick={() => st.undo()} disabled={!canUndo} title={tip('undo')} aria-label="撤销">
           <Undo2 size={16} strokeWidth={1.5} />
         </button>
-        <button className="tool" onMouseDown={noFocus} onClick={() => st.redo()} disabled={!canRedo} title="重做（Ctrl+Y）" aria-label="重做">
+        <button className="tool" onMouseDown={noFocus} onClick={() => st.redo()} disabled={!canRedo} title={tip('redo')} aria-label="重做">
           <Redo2 size={16} strokeWidth={1.5} />
         </button>
         <ZoomLabel />
@@ -275,12 +128,15 @@ export function TopBar() {
         >
           <ThemeIcon size={16} strokeWidth={1.5} />
         </button>
-        <div className="settings-wrap">
-          <button className={`tool settings-btn${settings ? ' on' : ''}`} onMouseDown={noFocus} onClick={() => setSettings((v) => !v)} title="设置" aria-label="设置">
-            <Settings2 size={16} strokeWidth={1.5} />
-          </button>
-          {settings && <SettingsMenu onClose={closeSettings} />}
-        </div>
+        <button
+          className={`tool settings-btn${settings ? ' on' : ''}${trouble ? ' warn' : ''}`}
+          onMouseDown={noFocus}
+          onClick={() => (settings ? st.closeSettings() : st.openSettings(trouble ? 'sync' : undefined))}
+          title={trouble ? `设置（同步：${trouble}）` : tip('settings')}
+          aria-label="设置"
+        >
+          <Settings2 size={16} strokeWidth={1.5} />
+        </button>
       </div>
       {isTauri && <WindowControls />}
     </header>

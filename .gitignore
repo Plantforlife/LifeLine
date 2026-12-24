@@ -9,6 +9,7 @@ lerna-debug.log*
 
 node_modules
 dist
+dist-web
 dist-ssr
 *.local
 
@@ -24,3 +25,6 @@ dist-ssr
 *.sw?
 
 *.tsbuildinfo
+
+# 照 README 在这里跑服务器时的数据和账号
+/data/

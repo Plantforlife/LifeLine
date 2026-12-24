@@ -47,13 +47,15 @@ export const SCHEMA = 2;
 export interface LNode {
   id: string;
   /**
-   * 正文。文字：整段 Markdown；待办：第一行是标题，其余几行小字显示；
-   * 日程：第一行是标题，第二行是备注；购物：一行。
+   * 正文。文字：整段 Markdown；待办、日程、购物：一行（1.1.0 以前写的待办可以有好几行、日程有两行，
+   * 第一行是标题，其余的小字显示）。
    */
   title: string;
+  /** 备注，可以有好几行。所有类型都有：卡片上是正文下面的小字 */
+  note: string;
   type: NodeType;
   status: Status;
-  /** YYYY-MM-DD；null = 未定，放在右上角面板里 */
+  /** YYYY-MM-DD；null = 未定，放在未定里 */
   date: string | null;
   /** HH:mm（待办、日程） */
   time: string | null;
@@ -91,8 +93,6 @@ export interface LNode {
   // ── 0.3 留下来的字段：界面上不再用，读到时保留原样，不删用户的数据 ──
   /** 旧的提醒提前量（分钟）。现在改成「到时刻发通知」，这个字段不再起作用 */
   reminders: number[];
-  /** 旧的备注：迁移时已经并进正文，这里清空 */
-  note: string;
   attachments: Attachment[];
   store: string;
   estimate: number | null;
@@ -136,7 +136,7 @@ export const isDone = (n: LNode): boolean => n.status === 'done';
 /** 还要去做的：有勾选框、还没勾。只有这种会逾期、会算进进度 */
 export const isActive = (n: LNode): boolean => hasCheck(n) && n.status !== 'done';
 
-/** 各类型支持的属性（日期、颜色、标签、链接所有类型都有） */
+/** 各类型支持的属性（备注、日期、颜色、标签、链接所有类型都有） */
 export type AttrKey = 'time' | 'repeat' | 'priority' | 'deadline' | 'location' | 'price' | 'qty';
 
 export const TYPE_ATTRS: Record<NodeType, AttrKey[]> = {

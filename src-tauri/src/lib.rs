@@ -1,6 +1,8 @@
 // LifeLine 桌面端：本地 SQLite 存储、自动备份、导出导入、换数据位置。
 // 节点整条存成 JSON（字段以后还会加），每次修改另记一条操作日志（ops 表），
-// 它就是"修改历史"，以后接同步也用得上。
+// 它就是"修改历史"，和服务器同步时也靠它知道哪些还没送（见 sync.rs）。
+
+mod sync;
 
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -19,6 +21,9 @@ struct Config {
     data_dir: Option<String>,
     backup_dir: Option<String>,
     keep: Option<usize>,
+    /// 登录的服务器和账号（见 sync.rs）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sync: Option<sync::Account>,
 }
 
 struct Db {
@@ -109,7 +114,8 @@ fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
            after TEXT
          );
          CREATE INDEX IF NOT EXISTS ops_by_node ON ops(node_id, seq);",
-    )
+    )?;
+    conn.execute_batch(sync::SCHEMA)
 }
 
 fn open_db(path: &Path) -> rusqlite::Result<Connection> {
@@ -134,33 +140,41 @@ fn load_nodes(conn: &Connection) -> rusqlite::Result<Vec<String>> {
     rows.collect()
 }
 
-fn apply_changes(conn: &mut Connection, changes: &[ChangeIn]) -> rusqlite::Result<()> {
-    let tx = conn.transaction()?;
-    let ts = now_ms();
-    for c in changes {
-        let before = c.before.as_ref().map(|v| v.to_string());
-        let after = c.after.as_ref().map(|v| v.to_string());
-        let kind = match (&before, &after) {
-            (None, Some(_)) => "create",
-            (Some(_), None) => "delete",
-            _ => "update",
-        };
-        match &after {
-            Some(data) => {
-                tx.execute(
-                    "INSERT INTO nodes (id, data, updated_at) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
-                    params![c.id, data, ts],
-                )?;
-            }
-            None => {
-                tx.execute("DELETE FROM nodes WHERE id = ?1", params![c.id])?;
-            }
+/// 写一条改动；log：同时记进修改历史，返回它的 seq
+fn write_change(conn: &Connection, c: &ChangeIn, ts: i64, log: bool) -> rusqlite::Result<Option<i64>> {
+    let before = c.before.as_ref().map(|v| v.to_string());
+    let after = c.after.as_ref().map(|v| v.to_string());
+    let kind = match (&before, &after) {
+        (None, Some(_)) => "create",
+        (Some(_), None) => "delete",
+        _ => "update",
+    };
+    match &after {
+        Some(data) => {
+            conn.execute(
+                "INSERT INTO nodes (id, data, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
+                params![c.id, data, ts],
+            )?;
         }
-        tx.execute(
-            "INSERT INTO ops (ts, node_id, kind, before, after) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![ts, c.id, kind, before, after],
-        )?;
+        None => {
+            conn.execute("DELETE FROM nodes WHERE id = ?1", params![c.id])?;
+        }
+    }
+    if !log {
+        return Ok(None);
+    }
+    conn.execute(
+        "INSERT INTO ops (ts, node_id, kind, before, after) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![ts, c.id, kind, before, after],
+    )?;
+    Ok(Some(conn.last_insert_rowid()))
+}
+
+fn apply_changes(conn: &mut Connection, changes: &[ChangeIn], ts: i64) -> rusqlite::Result<()> {
+    let tx = conn.transaction()?;
+    for c in changes {
+        write_change(&tx, c, ts, true)?;
     }
     tx.commit()
 }
@@ -174,7 +188,10 @@ fn load_config(home: &Path) -> Config {
 
 fn save_config(home: &Path, cfg: &Config) -> Result<(), String> {
     let text = serde_json::to_string_pretty(cfg).map_err(err)?;
-    fs::write(home.join("config.json"), text).map_err(err)
+    // 先写到旁边再换过去：写到一半断电也不会剩半个文件，丢了数据放在哪
+    let tmp = home.join("config.json.tmp");
+    fs::write(&tmp, text).map_err(err)?;
+    fs::rename(&tmp, home.join("config.json")).map_err(err)
 }
 
 fn data_dir_of(home: &Path, cfg: &Config) -> PathBuf {
@@ -227,11 +244,12 @@ fn db_load(db: State<'_, Db>) -> Result<Vec<String>, String> {
     load_nodes(&conn).map_err(err)
 }
 
+/// ts：这次改动算什么时候改的（和别的设备比先后用，见 src/sync/clock.ts）；不给就是现在
 #[tauri::command]
-fn db_apply(db: State<'_, Db>, changes: Vec<ChangeIn>) -> Result<(), String> {
+fn db_apply(db: State<'_, Db>, changes: Vec<ChangeIn>, ts: Option<i64>) -> Result<(), String> {
     ensure_open(&db)?;
     let mut conn = db.conn.lock().map_err(err)?;
-    apply_changes(&mut conn, &changes).map_err(err)
+    apply_changes(&mut conn, &changes, ts.unwrap_or_else(now_ms)).map_err(err)
 }
 
 #[derive(Serialize)]
@@ -528,7 +546,7 @@ fn copy_dir_all(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 // ── 从旧名字接过来 ──
-// 1.0 以前这个程序叫 Lifelist。第一次用新名字打开时，把数据、界面设置、窗口位置各拷一份过来接着用；
+// 这个程序以前叫 Lifelist。第一次用新名字打开时，把数据、界面设置、窗口位置各拷一份过来接着用；
 // 原来的文件一个都不动，想反悔随时能回去。
 
 const OLD_NAME: &str = "Lifelist";
@@ -670,14 +688,16 @@ pub fn run() {
                 old_home,
                 error: Mutex::new(error),
             });
+            // 窗口在这里建，样子还是写在 tauri.conf.json 里。那里没有「能读剪贴板」这一项，
+            // 不打开的话，点菜单里的粘贴、用自己换的键粘贴，WebView 会一直等着问用户
+            let look = app.config().app.windows[0].clone();
+            let window = tauri::WebviewWindowBuilder::from_config(app, &look)?.enable_clipboard_access().build()?;
             // 测试模式：窗口标题带上「测试」，和正在用的那个区分开
             if testing {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.set_title("LifeLine（测试数据）");
-                    #[cfg(windows)]
-                    if offscreen {
-                        show_offscreen(&w);
-                    }
+                let _ = window.set_title("LifeLine（测试数据）");
+                #[cfg(windows)]
+                if offscreen {
+                    show_offscreen(&window);
                 }
             }
             Ok(())
@@ -701,7 +721,15 @@ pub fn run() {
             attach_file,
             open_attachment,
             open_link,
-            node_history
+            node_history,
+            sync::sync_pos,
+            sync::sync_outbox,
+            sync::sync_settle,
+            sync::sync_account,
+            sync::sync_look,
+            sync::sync_enter,
+            sync::sync_leave,
+            sync::sync_call
         ])
         .build(context)
         .expect("error while building tauri application")
@@ -728,10 +756,24 @@ mod tests {
         conn
     }
 
-    fn temp_dir(name: &str) -> PathBuf {
+    /// 测试用的临时文件夹，用完自己删。先声明的后放手，删的时候里面的数据库已经关了（Windows 上开着的删不掉）
+    struct TempDir(PathBuf);
+    impl std::ops::Deref for TempDir {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_dir(name: &str) -> TempDir {
         let d = std::env::temp_dir().join(format!("lifeline-test-{name}-{}", now_ms()));
         fs::create_dir_all(&d).unwrap();
-        d
+        TempDir(d)
     }
 
     #[test]
@@ -739,14 +781,14 @@ mod tests {
         let mut conn = mem();
         let a = json!({"id": "a", "title": "买菜"});
         let a2 = json!({"id": "a", "title": "买菜和水果"});
-        apply_changes(&mut conn, &[ChangeIn { id: "a".into(), before: None, after: Some(a.clone()) }]).unwrap();
-        apply_changes(&mut conn, &[ChangeIn { id: "a".into(), before: Some(a), after: Some(a2.clone()) }]).unwrap();
+        apply_changes(&mut conn, &[ChangeIn { id: "a".into(), before: None, after: Some(a.clone()) }], now_ms()).unwrap();
+        apply_changes(&mut conn, &[ChangeIn { id: "a".into(), before: Some(a), after: Some(a2.clone()) }], now_ms()).unwrap();
         let rows = load_nodes(&conn).unwrap();
         assert_eq!(rows.len(), 1);
         let v: serde_json::Value = serde_json::from_str(&rows[0]).unwrap();
         assert_eq!(v["title"], "买菜和水果");
 
-        apply_changes(&mut conn, &[ChangeIn { id: "a".into(), before: Some(a2), after: None }]).unwrap();
+        apply_changes(&mut conn, &[ChangeIn { id: "a".into(), before: Some(a2), after: None }], now_ms()).unwrap();
         assert!(load_nodes(&conn).unwrap().is_empty());
 
         let kinds: Vec<String> = conn
@@ -775,7 +817,7 @@ mod tests {
         // 像被强关的那次：改动还在 -wal 里，主文件里没有
         let mut first = open_db(&path).unwrap();
         first.execute_batch("PRAGMA wal_autocheckpoint = 0;").unwrap();
-        apply_changes(&mut first, &[ChangeIn { id: "a".into(), before: None, after: Some(json!({"id": "a"})) }]).unwrap();
+        apply_changes(&mut first, &[ChangeIn { id: "a".into(), before: None, after: Some(json!({"id": "a"})) }], now_ms()).unwrap();
         assert_eq!(nodes_in_main_file(&path), 0);
         // 下次打开：并回主库，-wal 清空
         let second = open_db(&path).unwrap();
@@ -783,7 +825,6 @@ mod tests {
         assert_eq!(fs::metadata(dir.join("lifeline.db-wal")).map(|m| m.len()).unwrap_or(0), 0);
         drop(second);
         drop(first);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// 旧名字的主目录：数据库里有一个节点还留在 -wal 里，另外有一个附件
@@ -791,11 +832,18 @@ mod tests {
         let old = dir.join(OLD_NAME);
         fs::create_dir_all(old.join("attachments")).unwrap();
         fs::write(old.join("attachments").join("1-a.png"), b"img").unwrap();
-        let mut conn = open_db(&old.join(OLD_DB_FILE)).unwrap();
+        let making = dir.join("making");
+        fs::create_dir_all(&making).unwrap();
+        let mut conn = open_db(&making.join(OLD_DB_FILE)).unwrap();
         conn.execute_batch("PRAGMA wal_autocheckpoint = 0;").unwrap();
-        apply_changes(&mut conn, &[ChangeIn { id: "a".into(), before: None, after: Some(json!({"id": "a"})) }]).unwrap();
-        // 像被强关的那次：连接没正常关，改动只在 -wal 里
-        std::mem::forget(conn);
+        apply_changes(&mut conn, &[ChangeIn { id: "a".into(), before: None, after: Some(json!({"id": "a"})) }], now_ms()).unwrap();
+        // 像被强关的那次：连接还开着就把文件拷走，改动只在 -wal 里
+        let files: Vec<_> = fs::read_dir(&making).unwrap().flatten().collect();
+        assert_eq!(files.len(), 3);
+        for f in files {
+            fs::copy(f.path(), old.join(f.file_name())).unwrap();
+        }
+        assert!(fs::metadata(old.join(format!("{OLD_DB_FILE}-wal"))).unwrap().len() > 0);
         old
     }
 
@@ -811,12 +859,11 @@ mod tests {
         assert_eq!(load_config(&home).keep, Some(7));
         assert!(home.join("attachments").join("1-a.png").exists());
         // 新的里面又记了一条，下次打开不会被旧的盖掉；旧的还是原来那一条
-        apply_changes(&mut conn, &[ChangeIn { id: "b".into(), before: None, after: Some(json!({"id": "b"})) }]).unwrap();
+        apply_changes(&mut conn, &[ChangeIn { id: "b".into(), before: None, after: Some(json!({"id": "b"})) }], now_ms()).unwrap();
         drop(conn);
         let (_, again) = open_configured(&home, Some(&old)).unwrap();
         assert_eq!(load_nodes(&again).unwrap().len(), 2);
         assert_eq!(load_nodes(&Connection::open(old.join(OLD_DB_FILE)).unwrap()).unwrap().len(), 1);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -832,7 +879,6 @@ mod tests {
         assert_eq!(load_nodes(&conn).unwrap().len(), 1);
         assert!(elsewhere.join(OLD_DB_FILE).exists());
         drop(conn);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -847,7 +893,6 @@ mod tests {
         assert!(!home.join(DB_FILE).exists());
         // 没有旧数据的新用户：直接建新的
         assert!(open_configured(&dir.join("fresh"), Some(&dir.join("nothing"))).is_ok());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -866,7 +911,6 @@ mod tests {
         fs::write(storage("new.id").join("000003.log"), b"light").unwrap();
         adopt_profile(&roaming, &local, "new.id");
         assert_eq!(fs::read(storage("new.id").join("000003.log")).unwrap(), b"light");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -875,7 +919,7 @@ mod tests {
         let changes: Vec<ChangeIn> = (0..3)
             .map(|i| ChangeIn { id: format!("n{i}"), before: None, after: Some(json!({"id": format!("n{i}")})) })
             .collect();
-        apply_changes(&mut conn, &changes).unwrap();
+        apply_changes(&mut conn, &changes, now_ms()).unwrap();
         assert_eq!(load_nodes(&conn).unwrap().len(), 3);
     }
 
@@ -883,7 +927,7 @@ mod tests {
     fn backup_copies_data_and_keeps_only_latest() {
         let dir = temp_dir("backup");
         let mut conn = mem();
-        apply_changes(&mut conn, &[ChangeIn { id: "a".into(), before: None, after: Some(json!({"id": "a"})) }]).unwrap();
+        apply_changes(&mut conn, &[ChangeIn { id: "a".into(), before: None, after: Some(json!({"id": "a"})) }], now_ms()).unwrap();
         for i in 0..4 {
             backup_into(&conn, &dir, &format!("20261210-07000{i}"), 2).unwrap();
         }
@@ -891,7 +935,6 @@ mod tests {
         assert_eq!(names, vec!["lifeline-20261210-070002.db", "lifeline-20261210-070003.db"]);
         let copy = Connection::open(dir.join(&names[1])).unwrap();
         assert_eq!(load_nodes(&copy).unwrap().len(), 1);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -908,14 +951,13 @@ mod tests {
         let (bad, e) = open_configured(&home, None).err().unwrap();
         assert_eq!(bad, blocker.join("data").join(DB_FILE));
         assert!(open_error(&bad, &e).contains("not-a-dir"));
-        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
     fn backup_before_migration_happens_once_and_is_kept() {
         let dir = temp_dir("before");
         let mut conn = mem();
-        apply_changes(&mut conn, &[ChangeIn { id: "a".into(), before: None, after: Some(json!({"id": "a"})) }]).unwrap();
+        apply_changes(&mut conn, &[ChangeIn { id: "a".into(), before: None, after: Some(json!({"id": "a"})) }], now_ms()).unwrap();
         let first = backup_before_into(&conn, &dir, "0.4", "20261210-080000").unwrap();
         assert!(first.is_some());
         assert!(backup_before_into(&conn, &dir, "0.4", "20261210-090000").unwrap().is_none());
@@ -924,7 +966,6 @@ mod tests {
             backup_into(&conn, &dir, &format!("20261211-07000{i}"), 1).unwrap();
         }
         assert!(first.unwrap().exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -935,7 +976,6 @@ mod tests {
         let b = backup_into(&conn, &dir, "20261210-070000", 30).unwrap();
         assert_ne!(a, b);
         assert_eq!(list_backups(&dir).len(), 2);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -952,7 +992,6 @@ mod tests {
         assert!(resolve_attachment(&dir, "..\\secret").is_err());
         assert!(resolve_attachment(&dir, "a/b").is_err());
         assert_eq!(attachment_name("x", "a:b?.txt"), "x-a_b_.txt");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -960,8 +999,8 @@ mod tests {
         let mut conn = mem();
         let a = json!({"id": "a", "title": "一"});
         let a2 = json!({"id": "a", "title": "二"});
-        apply_changes(&mut conn, &[ChangeIn { id: "a".into(), before: None, after: Some(a.clone()) }]).unwrap();
-        apply_changes(&mut conn, &[ChangeIn { id: "a".into(), before: Some(a), after: Some(a2) }]).unwrap();
+        apply_changes(&mut conn, &[ChangeIn { id: "a".into(), before: None, after: Some(a.clone()) }], now_ms()).unwrap();
+        apply_changes(&mut conn, &[ChangeIn { id: "a".into(), before: Some(a), after: Some(a2) }], now_ms()).unwrap();
         let h = history_of(&conn, "a", 10).unwrap();
         assert_eq!(h.iter().map(|x| x.kind.as_str()).collect::<Vec<_>>(), vec!["update", "create"]);
     }
@@ -970,10 +1009,9 @@ mod tests {
     fn config_round_trip() {
         let dir = temp_dir("config");
         assert!(load_config(&dir).data_dir.is_none());
-        save_config(&dir, &Config { data_dir: Some("D:/x".into()), backup_dir: None, keep: Some(7) }).unwrap();
+        save_config(&dir, &Config { data_dir: Some("D:/x".into()), keep: Some(7), ..Default::default() }).unwrap();
         let cfg = load_config(&dir);
         assert_eq!(cfg.data_dir.as_deref(), Some("D:/x"));
         assert_eq!(cfg.keep, Some(7));
-        let _ = fs::remove_dir_all(&dir);
     }
 }

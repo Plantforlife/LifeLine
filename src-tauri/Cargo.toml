@@ -1,6 +1,6 @@
 [package]
 name = "lifeline"
-version = "1.0.0"
+version = "1.1.0"
 description = "LifeLine：一条横向的时间主干，每天在上下长出要记住的事"
 repository = "https://github.com/Plantforlife/LifeLine"
 license = "MIT"
@@ -9,11 +9,10 @@ edition = "2024"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [lib]
-# The `_lib` suffix may seem redundant but it is necessary
-# to make the lib name unique and wouldn't conflict with the bin name.
-# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+# 名字要带 _lib：和程序本身重名的话，Windows 上两份调试文件会打架（rust-lang/cargo#8519）
 name = "lifeline_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# 模板还会生成给手机 App 用的 staticlib 和 cdylib，编译一次多占将近 1G，桌面程序用不着
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -28,9 +27,19 @@ tauri-plugin-notification = "2.8.1"
 tauri-plugin-dialog = "2.9.0"
 tauri-plugin-single-instance = "2"
 tauri-plugin-window-state = "2"
+# 问自己的服务器用；证书用系统的
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "gzip"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.dev]
+# 出错时看得到行号就够了；增量编译的中间文件会越攒越多，不留
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 codegen-units = 1
 lto = true

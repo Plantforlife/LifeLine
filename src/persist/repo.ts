@@ -1,12 +1,15 @@
-// 存储：桌面版走 Rust 端的 SQLite；在浏览器里开发预览时退回 localStorage。
+// 存储：桌面程序走 Rust 端的 SQLite，网页存在浏览器的 IndexedDB 里；示例数据放 localStorage，和真的分开。
 
 import { invoke } from '@tauri-apps/api/core';
 import type { Change, LNode } from '../model/types';
 import { COLORS, SCHEMA, TYPE_LABEL } from '../model/types';
 import { makeNode } from '../model/actions';
 import { demoNodes } from './demo';
-import { isTauri } from './env';
+import { DEMO_KEY, isDemo, isTauri } from './env';
+import { OPENABLE } from '../lib/markdown';
 import { files } from './files';
+import * as idb from './idb';
+import { foldOps, opOf, pushAll, type Op, type Push } from '../sync/merge';
 
 export { isTauri };
 
@@ -15,8 +18,6 @@ export interface DataInfo {
   backupDir: string;
   keep: number;
   lastBackup: string | null;
-  /** 浏览器预览里没有备份和换位置 */
-  supported: boolean;
 }
 
 export type { HistoryEntry as HistoryItem } from '../lib/history';
@@ -40,6 +41,26 @@ export interface Loaded {
   migrated: Change[];
 }
 
+/** 这台设备和服务器对到哪了。epoch 是 null：还没对过 */
+export interface SyncPos {
+  epoch: string | null;
+  rev: number;
+  /** 见过的最晚的一次改动是什么时候 */
+  clock: number;
+}
+
+/** 同步要用的那几样。「还没送出去的改动」就记在修改记录里，断网、关掉程序都丢不了 */
+export interface SyncStore {
+  pos(): Promise<SyncPos>;
+  /**
+   * 还没送出去的改动；all：整份都送。mark 记下送到了哪，对完以后还给 settle。
+   * hold：这一条先扣着（刚新建、还空着）。从它开始的都等下次，mark 停在它前面
+   */
+  outbox(all: boolean, hold: string | null): Promise<{ mark: number; out: Push[] }>;
+  /** 对完一次：收下别处的改动，mark 以前的算送到了，都在一次写入里。mark 是 0：只写，没有新送到的；前后一样的只是补写，不进修改历史 */
+  settle(pos: SyncPos, mark: number, changes: Change[]): Promise<void>;
+}
+
 export interface Repo {
   /** 读全部节点；读不出来的条目跳过并计数，旧版本的迁移成新格式 */
   load(): Promise<Loaded>;
@@ -50,10 +71,14 @@ export interface Repo {
   retryOpen(): Promise<void>;
   /** 换过位置的数据找不到了：改回默认位置再打开 */
   useDefaultLocation(): Promise<void>;
-  apply(changes: Change[]): Promise<void>;
+  /** ts：这次改动算什么时候改的（sync/clock.ts） */
+  apply(changes: Change[], ts: number): Promise<void>;
+  /** 能不能和服务器同步。示例数据不能 */
+  sync?: SyncStore;
   openLink(url: string): Promise<void>;
   /** 节点的修改历史，新的在前；不支持返回 null */
   history(id: string): Promise<HistoryItem[] | null>;
+  /** 数据放在哪、备份在哪。这里往下四个只有桌面程序用得着，网页的界面上没有 */
   info(): Promise<DataInfo>;
   backupNow(): Promise<string>;
   /** 今天还没备份过就备份一份，返回备份路径；已经备份过返回 null */
@@ -209,9 +234,23 @@ class TauriRepo implements Repo {
   async useDefaultLocation() {
     await invoke('db_use_default');
   }
-  async apply(changes: Change[]) {
-    await invoke('db_apply', { changes });
+  async apply(changes: Change[], ts: number) {
+    await invoke('db_apply', { changes, ts });
   }
+  sync: SyncStore = {
+    pos: () => invoke<SyncPos>('sync_pos'),
+    async outbox(all, hold) {
+      type Row = { ts: number; id: string; before: string | null; after: string | null };
+      const r = await invoke<{ mark: number; ops: Row[]; nodes: string[]; deleted: { id: string; ts: number }[] }>('sync_outbox', { all, hold });
+      const raw = (s: string | null) => (s === null ? null : (JSON.parse(s) as LNode));
+      const ops = r.ops.map((o) => opOf({ id: o.id, before: raw(o.before), after: raw(o.after) }, o.ts)).filter((o): o is Op => !!o);
+      // 存着的是旧格式的（刚升级还没存回去）也要送新格式的
+      const nodes = r.nodes.map((s) => normalize(raw(s) as LNode));
+      const now = new Map(nodes.map((n) => [n.id, n]));
+      return { mark: r.mark, out: all ? pushAll(nodes, ops, r.deleted) : foldOps(ops, (id) => now.get(id)) };
+    },
+    settle: (pos, mark, changes) => invoke('sync_settle', { pos, mark, changes }),
+  };
   async openLink(url: string) {
     await invoke('open_link', { url });
   }
@@ -223,7 +262,7 @@ class TauriRepo implements Repo {
     return rows.map((r) => ({ ts: r.ts, kind: r.kind, before: parseNode(r.before), after: parseNode(r.after) }));
   }
   async info() {
-    return { ...(await invoke<Omit<DataInfo, 'supported'>>('data_info')), supported: true };
+    return invoke<DataInfo>('data_info');
   }
   async backupNow() {
     return invoke<string>('backup_now', { stamp: stamp() });
@@ -251,13 +290,14 @@ class TauriRepo implements Repo {
   }
 }
 
+/** 只有桌面程序有的，网页的界面上没有这些按钮 */
+const notHere = async (): Promise<never> => {
+  throw new Error('只有桌面程序才有');
+};
+
 class LocalRepo implements Repo {
-  private key: string;
-  private demo: boolean;
-  constructor() {
-    this.demo = typeof location !== 'undefined' && new URLSearchParams(location.search).has('demo');
-    this.key = this.demo ? 'lifeline.demo.nodes' : 'lifeline.nodes';
-  }
+  private demo = isDemo;
+  private key = isDemo ? DEMO_KEY : 'lifeline.nodes';
   private read(): Record<string, LNode> {
     try {
       return JSON.parse(localStorage.getItem(this.key) ?? '{}');
@@ -275,6 +315,7 @@ class LocalRepo implements Repo {
     for (const raw of Object.values(map)) readOne(raw, out);
     return out;
   }
+  sync?: SyncStore;
   async backupBefore() {
     return null;
   }
@@ -283,7 +324,7 @@ class LocalRepo implements Repo {
   }
   async retryOpen() {}
   async useDefaultLocation() {}
-  async apply(changes: Change[]) {
+  async apply(changes: Change[], _ts?: number) {
     const map = this.read();
     for (const c of changes) {
       if (c.after) map[c.id] = c.after;
@@ -292,29 +333,26 @@ class LocalRepo implements Repo {
     try {
       localStorage.setItem(this.key, JSON.stringify(map));
     } catch {
-      /* 浏览器预览，存不下就算了 */
+      /* 示例数据，存不下就算了 */
     }
   }
-  async info(): Promise<DataInfo> {
-    return { dbPath: `浏览器 localStorage（${this.key}）`, backupDir: '', keep: 30, lastBackup: null, supported: false };
-  }
-  async openLink(url: string) {
-    window.open(url, '_blank', 'noopener');
+  info = notHere;
+  backupNow = notHere;
+  setBackupDir = notHere;
+  moveData = notHere;
+  openLink(url: string): Promise<void> {
+    // 说法和桌面程序的 open_link 一样
+    if (!OPENABLE.test(url)) return Promise.reject('只能打开 http、https、mailto 和 obsidian 链接');
+    if (/^http/i.test(url)) window.open(url, '_blank', 'noopener');
+    // 交给邮件、Obsidian 去开的，不用多开一个空白标签页
+    else location.href = url;
+    return Promise.resolve();
   }
   async history() {
     return null;
   }
-  async backupNow(): Promise<string> {
-    throw new Error('浏览器预览里不能备份，桌面版才有');
-  }
   async autoBackup() {
     return null;
-  }
-  async setBackupDir(): Promise<void> {
-    throw new Error('浏览器预览里不能设置备份文件夹');
-  }
-  async moveData(): Promise<string> {
-    throw new Error('浏览器预览里不能换数据位置');
   }
   async exportJson(nodes: LNode[]) {
     const blob = new Blob([exportPayload(nodes)], { type: 'application/json' });
@@ -322,14 +360,16 @@ class LocalRepo implements Repo {
     a.href = URL.createObjectURL(blob);
     a.download = `LifeLine 导出 ${stamp().slice(0, 8)}.json`;
     a.click();
-    URL.revokeObjectURL(a.href);
-    return a.download;
+    // 有的浏览器过一会儿才真的去拿，别收太早
+    setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+    return `下载文件夹：${a.download}`;
   }
   importJson(): Promise<LNode[] | null> {
     return new Promise((resolve, reject) => {
       const input = document.createElement('input');
       input.type = 'file';
       input.accept = '.json,application/json';
+      input.oncancel = () => resolve(null);
       input.onchange = async () => {
         const f = input.files?.[0];
         if (!f) return resolve(null);
@@ -344,4 +384,20 @@ class LocalRepo implements Repo {
   }
 }
 
-export const repo: Repo = isTauri ? new TauriRepo() : new LocalRepo();
+/** 网页：整份存在浏览器的 IndexedDB 里，断网也有。别的（导出、打开链接）和示例数据那个一样 */
+class WebRepo extends LocalRepo {
+  async load() {
+    const out: Loaded = { nodes: [], skipped: 0, migrated: [] };
+    for (const raw of await idb.loadNodes()) readOne(raw, out);
+    return out;
+  }
+  async status(): Promise<DbStatus> {
+    return { error: null, path: 'IndexedDB', customDir: false, testMode: false };
+  }
+  apply = idb.apply;
+  sync = idb.syncStore;
+}
+
+/** 示例数据、跑在 Node 里的单元测试：没有 IndexedDB，也不用同步 */
+const local = isDemo || typeof indexedDB === 'undefined';
+export const repo: Repo = isTauri ? new TauriRepo() : local ? new LocalRepo() : new WebRepo();

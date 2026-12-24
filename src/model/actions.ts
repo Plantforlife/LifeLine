@@ -2,15 +2,19 @@
 
 import type { Change, LNode, NodeMap, Side, Status } from './types';
 import { hasCheck, SCHEMA } from './types';
+import { LAYOUT, same } from '../../server/merge.mjs';
 import { newId } from '../lib/order';
 import { addDays } from '../lib/dates';
-import { getIndex, isAncestor, isRoot, kids, rootsOfDay, siblings, stackRoots, subtree } from './tree';
-import { insertOrder, Tx } from './tx';
+import { getIndex, isAncestor, isRoot, kids, rootOf, rootsOfDay, siblings, siblingsAt, stackRoots, subtree, undatedIn } from './tree';
+import { WHENS, whenOf } from './when';
+import { FIELDS, insertOrder, sameNode, Tx } from './tx';
 
 /** 节点要放到哪里 */
 export interface Placement {
-  date: string;
+  /** null：还没定日子 */
+  date: string | null;
   parentId: string | null;
+  /** 那一天的第几列；还没定日子的是大概什么时候（model/when.ts） */
   col: number;
   side: Side;
   order: number;
@@ -74,6 +78,29 @@ export function invert(changes: Change[]): Change[] {
     .map((c) => ({ id: c.id, before: c.after, after: c.before }));
 }
 
+/**
+ * 撤销、重做用：之后这些节点可能在别的设备上又改过，不能整条换回去。
+ * 只动这一步改过、而且到现在还是那个样子的字段；中间没人动过的就是原样的那份修改。
+ */
+export function rebase(nodes: NodeMap, changes: Change[]): Change[] {
+  const out: Change[] = [];
+  for (const c of changes) {
+    const cur = nodes[c.id] ?? null;
+    if (sameNode(cur, c.before)) {
+      if (!sameNode(cur, c.after)) out.push({ id: c.id, before: cur, after: c.after });
+    } else if (cur && c.before && c.after) {
+      const { before, after } = c;
+      const back = FIELDS.filter((k) => !same(before[k], after[k]) && same(cur[k], before[k]));
+      if (back.length) out.push({ id: c.id, before: cur, after: { ...cur, ...Object.fromEntries(back.map((k) => [k, after[k]])), updatedAt: Date.now() } });
+    } else if (cur && c.before && !c.after) {
+      // 撤销「新建」：别处写过它的内容就留着，只是挪过位置的照样拿掉
+      const { before } = c;
+      if (FIELDS.every((k) => LAYOUT.has(k) || same(cur[k], before[k]))) out.push({ id: c.id, before: cur, after: null });
+    }
+  }
+  return out;
+}
+
 /** 「新节点放哪」：第 1 列主干下方、紧挨主干的位置；leaving 是正要从这天挪走的，当它们不在 */
 export function frontPlacement(nodes: NodeMap, date: string, leaving?: Set<string>): Placement {
   const stays = (n: LNode) => !leaving?.has(n.id);
@@ -94,7 +121,7 @@ export function siblingPlacement(nodes: NodeMap, id: string): { placement: Place
   const root = isRoot(nodes, n);
   return {
     placement: {
-      date: n.date as string,
+      date: n.date,
       parentId: root ? null : n.parentId,
       col: n.col,
       side: n.side,
@@ -112,7 +139,7 @@ export function childPlacement(nodes: NodeMap, id: string): { placement: Placeme
   if (n.collapsed) tx.set(id, { collapsed: false });
   return {
     placement: {
-      date: n.date as string,
+      date: n.date,
       parentId: id,
       col: n.col,
       side: n.side,
@@ -169,7 +196,7 @@ export function moveManyChanges(nodes: NodeMap, ids: string[], p: Placement): Ch
   if (!moving.length) return [];
   if (moving.length === 1) return moveChanges(nodes, moving[0], p);
   if (p.parentId && moving.some((id) => p.parentId === id || isAncestor(nodes, id, p.parentId as string))) return [];
-  const sibs = (p.parentId ? kids(nodes, p.parentId) : stackRoots(nodes, p.date, p.col, p.side)).filter((s) => !set.has(s.id));
+  const sibs = siblingsAt(nodes, p).filter((s) => !set.has(s.id));
   const next = sibs.find((s) => s.order > p.order)?.order;
   const step = next !== undefined ? (next - p.order) / moving.length : 1;
   const tx = new Tx(nodes);
@@ -204,7 +231,7 @@ export function statusChanges(nodes: NodeMap, ids: string[], status: Status): Ch
   return tx.changes();
 }
 
-/** 空格：全都完成了就取消完成，否则全部标为完成 */
+/** 全都完成了就取消完成，否则全部标为完成 */
 export function toggleTarget(nodes: NodeMap, ids: string[]): Status | null {
   const list = ids.map((id) => nodes[id]).filter((n) => n && hasCheck(n));
   if (!list.length) return null;
@@ -251,7 +278,7 @@ export function outdentChanges(nodes: NodeMap, id: string): Change[] {
 }
 
 /**
- * 改日期（只能在属性浮层里改）：连同后代移到新日期，按「新节点放哪」的规则放。
+ * 改日期（只能在属性面板里改）：连同后代移到新日期，按「新节点放哪」的规则放。
  * 子项改了日期就脱离原父节点，在新日期成为独立节点。未定的节点定了日期也走这里。
  */
 export function dateChanges(nodes: NodeMap, id: string, date: string): Change[] {
@@ -289,12 +316,17 @@ function topsOf(nodes: NodeMap, ids: string[]): string[] {
   });
 }
 
-/** 各自提前 / 推后几天（没有日期的不动） */
+/** 各自提前 / 推后几天；还没定日子的往前 / 往后换一栏（到头了就不动） */
 export function shiftChanges(nodes: NodeMap, ids: string[], delta: number): Change[] {
-  return toDays(
+  const tops = topsOf(nodes, ids);
+  const days = toDays(
     nodes,
-    topsOf(nodes, ids).flatMap((id) => (nodes[id].date ? [{ id, date: addDays(nodes[id].date as string, delta) }] : [])),
+    tops.flatMap((id) => (nodes[id].date ? [{ id, date: addDays(nodes[id].date as string, delta) }] : [])),
   );
+  const loose = tops.filter((id) => nodes[id].date === null);
+  const step = Math.sign(delta);
+  const moves = WHENS.map((w) => ({ to: w.col + step, ids: loose.filter((id) => whenOf(rootOf(nodes, id)) === w.col) })).filter((m) => m.ids.length && WHENS[m.to]);
+  return [...days, ...moves.flatMap((m) => whenChanges(nodes, m.ids, m.to))];
 }
 
 /** 批量改日期（逾期画布里「改到今天」）；已经是另一个被改节点的后代的跳过 */
@@ -317,28 +349,41 @@ export function mergeChanges(base: NodeMap, changes: Change[]): Change[] {
   return out;
 }
 
-/** 未定面板里的根节点，排好序 */
+/** 没定日子的根节点：一栏一栏的，栏里排好序 */
 export function undatedRoots(nodes: NodeMap): LNode[] {
   return getIndex(nodes).undated;
 }
 
-/** 移到未定：连同后代变成没日期，依次排在未定面板最后 */
-export function undateChanges(nodes: NodeMap, ids: string[]): Change[] {
-  const list = undatedRoots(nodes);
-  let order = list.length ? list[list.length - 1].order + 1 : 0;
+/** 没定日子的某一栏的最后面 */
+export function whenPlacement(nodes: NodeMap, when = 0): Placement {
+  const list = undatedIn(nodes, when);
+  return { date: null, parentId: null, col: when, side: 'below', order: list.length ? list[list.length - 1].order + 1 : 0 };
+}
+
+/** 放进没定日子的某一栏：连同后代都没有日子，依次排在那一栏最后。本来就在那一栏的不动；子项就此独立出来 */
+export function whenChanges(nodes: NodeMap, ids: string[], when = 0): Change[] {
+  const p = whenPlacement(nodes, when);
   const tx = new Tx(nodes);
   for (const id of topsOf(nodes, ids)) {
-    if (nodes[id].date === null) continue;
-    tx.set(id, { date: null, parentId: null, col: 0, side: 'below', order: order++ });
-    for (const d of subtree(nodes, id).slice(1)) tx.set(d.id, { date: null });
+    const n = nodes[id];
+    if (n.date === null && isRoot(nodes, n) && whenOf(n) === when) continue;
+    tx.set(id, { date: null, parentId: null, col: when, side: 'below', order: p.order++ });
+    if (n.date !== null) for (const d of subtree(nodes, id).slice(1)) tx.set(d.id, { date: null });
   }
   return tx.changes();
 }
 
-/** 在未定面板最后新建一个节点 */
-export function undatedNode(nodes: NodeMap, title: string): LNode {
-  const list = undatedRoots(nodes);
-  return makeNode({ date: null, title, order: list.length ? list[list.length - 1].order + 1 : 0 });
+/** 移到未定：已经没有日子的不动 */
+export function undateChanges(nodes: NodeMap, ids: string[]): Change[] {
+  return whenChanges(
+    nodes,
+    topsOf(nodes, ids).filter((id) => nodes[id].date !== null),
+  );
+}
+
+/** 新建一个还没定日子的，放在那一栏最后 */
+export function undatedNode(nodes: NodeMap, title: string, when = 0): LNode {
+  return nodeAt(whenPlacement(nodes, when), { title });
 }
 
 /** 子项进度：只算有勾选框的子项（文字、日程没有完成这回事） */
@@ -351,7 +396,7 @@ export function progressOf(nodes: NodeMap, id: string): { done: number; total: n
 /** 放进某个节点的子项（Ctrl + 右键拖到节点上）：按给定顺序排在它最后，日期跟着它 */
 export function nestChanges(nodes: NodeMap, ids: string[], targetId: string): Change[] {
   const t = nodes[targetId];
-  if (!t || t.date === null) return [];
+  if (!t) return [];
   if (ids.some((id) => id === targetId || isAncestor(nodes, id, targetId))) return [];
   const { placement, pre } = childPlacement(nodes, targetId);
   const base = applyChanges(nodes, pre);
